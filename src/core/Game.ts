@@ -181,12 +181,18 @@ export class Game {
     const vel = this.player.getVelocity();
     const speed = vel.length().toFixed(2);
     const loadedLevels = this.levelManager.getLoadedLevelIds().join(', ');
+    
+    // Helper to avoid -0.00 display
+    const fmt = (n: number, decimals: number) => {
+      const val = Math.abs(n) < 0.005 ? 0 : n;
+      return val.toFixed(decimals);
+    };
 
     this.hud.innerHTML = `
       WASD: Move | Mouse: Look | Space: Jump | Click to lock<br>
       <br>
-      Position: (${pos.x.toFixed(1)}, ${pos.y.toFixed(1)}, ${pos.z.toFixed(1)})<br>
-      Velocity: (${vel.x.toFixed(2)}, ${vel.y.toFixed(2)}, ${vel.z.toFixed(2)}) | Speed: ${speed}<br>
+      Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)})<br>
+      Velocity: (${fmt(vel.x, 2)}, ${fmt(vel.y, 2)}, ${fmt(vel.z, 2)}) | Speed: ${speed}<br>
       Current Level: ${this.player.currentLevelId}<br>
       Loaded Levels: [${loadedLevels}]
     `;

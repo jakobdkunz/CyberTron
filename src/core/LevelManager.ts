@@ -3,7 +3,11 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { LevelChunk } from '../levels/LevelChunk';
 import { Level1 } from '../levels/Level1';
 import { Level2 } from '../levels/Level2';
+import { Level3 } from '../levels/Level3';
+import { Level4 } from '../levels/Level4';
 import { Portal } from '../entities/Portal';
+
+const TOTAL_LEVELS = 4;
 
 /**
  * LevelManager - Manages loading/unloading of level chunks
@@ -21,6 +25,8 @@ export class LevelManager {
     // Register all levels
     this.registerLevel(new Level1());
     this.registerLevel(new Level2());
+    this.registerLevel(new Level3());
+    this.registerLevel(new Level4());
   }
 
   private registerLevel(level: LevelChunk): void {
@@ -69,13 +75,21 @@ export class LevelManager {
 
   /**
    * Ensure a level and its adjacent levels are loaded (adjacency-based loading)
+   * Handles wrapping: Level 4 is adjacent to Level 1
    */
   async ensureAdjacentLevelsLoaded(currentLevelId: number): Promise<void> {
-    const shouldBeLoaded = new Set([
-      currentLevelId - 1,
-      currentLevelId,
-      currentLevelId + 1,
-    ]);
+    const shouldBeLoaded = new Set<number>();
+    
+    // Current level
+    shouldBeLoaded.add(currentLevelId);
+    
+    // Previous level (with wrapping)
+    const prevLevel = currentLevelId === 0 ? TOTAL_LEVELS - 1 : currentLevelId - 1;
+    shouldBeLoaded.add(prevLevel);
+    
+    // Next level (with wrapping)
+    const nextLevel = (currentLevelId + 1) % TOTAL_LEVELS;
+    shouldBeLoaded.add(nextLevel);
 
     // Load new neighbors
     for (const id of shouldBeLoaded) {
@@ -94,6 +108,7 @@ export class LevelManager {
 
   /**
    * Link cross-level portals (green portals connect between adjacent levels)
+   * Links Level N to Level N+1, and Level 4 back to Level 1 (loop)
    */
   private linkPortals(): void {
     // Get all green (cross-level) portals from loaded levels
@@ -107,9 +122,11 @@ export class LevelManager {
     }
 
     // Link green portals between adjacent levels
-    // Green portals in Level N connect to green portals in Level N+1
+    // Level N's exit connects to Level N+1's entry (with wrapping)
     for (const portal of greenPortals) {
-      const destLevelId = portal.levelId + 1;
+      // Calculate destination level (with wrapping for loop)
+      const destLevelId = (portal.levelId + 1) % TOTAL_LEVELS;
+      
       const destPortal = greenPortals.find(
         p => p.levelId === destLevelId && p !== portal
       );
@@ -155,5 +172,12 @@ export class LevelManager {
    */
   hasLevel(levelId: number): boolean {
     return this.levels.has(levelId);
+  }
+
+  /**
+   * Get total number of levels
+   */
+  getTotalLevels(): number {
+    return TOTAL_LEVELS;
   }
 }

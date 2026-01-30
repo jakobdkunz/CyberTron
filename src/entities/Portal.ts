@@ -153,8 +153,7 @@ export class Portal {
     this.border = new THREE.Mesh(borderGeo, borderMat);
     this.border.position.copy(position);
     this.border.rotation.copy(rotation);
-    // TEMP: don't add border to scene to see particles only
-    // scene.add(this.border);
+    scene.add(this.border);
 
     // Camera for rendering portal view
     this.camera = new THREE.PerspectiveCamera(75, 1, 0.1, 1000);

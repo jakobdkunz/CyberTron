@@ -3,120 +3,122 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { LevelChunk } from './LevelChunk';
 
 /**
- * Level2 - Second level to demonstrate cross-level portal transitions
- * Located at x = 1000 (LEVEL_SPACING from Level1)
+ * Level 2 - Testing Ground B
+ * Different portal configurations for testing
+ * Entry from Level 1, exit to Level 3
  */
 export class Level2 extends LevelChunk {
   constructor() {
-    super(1); // Level ID 1, origin at (1000, 0, 0)
+    super(1); // Level ID 1
   }
 
   protected build(scene: THREE.Scene, world: RAPIER.World): void {
-    // Ground with different color
-    this.createGround(scene, world, 100, 0x553333);
+    // Ground - reddish tint to distinguish from Level 1
+    this.createGround(scene, world, 100, 0x443333);
 
-    // Red cube as a landmark
-    this.createBox(
-      scene,
-      world,
-      new THREE.Vector3(0, 1, -5),
-      new THREE.Vector3(2, 2, 2),
-      0xff0000
-    );
-
-    // Portal back to Level 1 (green - connects to green portal in Level1) with effects
+    // === Entry Portal from Level 1 ===
     this.addPortal(
-      scene,
-      world,
-      new THREE.Vector3(-5, 2, 0),
-      new THREE.Euler(0, Math.PI / 2, 0), // Facing left (toward Level1)
+      scene, world,
+      new THREE.Vector3(0, 2, 20),
+      new THREE.Euler(0, Math.PI, 0), // Facing -Z (into level)
       0x00ff00,
       { enableLightning: true, enableExpansion: true }
     );
 
-    // Within-level portal pair (cyan/magenta)
-    const portalA = this.addPortal(
-      scene,
-      world,
-      new THREE.Vector3(0, 2, 5),
-      new THREE.Euler(0, Math.PI, 0),
-      0x00ffff
-    );
-
-    const portalB = this.addPortal(
-      scene,
-      world,
-      new THREE.Vector3(0, 6, -5),
-      new THREE.Euler(Math.PI / 2, 0, 0), // Looking down
-      0xff00ff
-    );
-
-    // Link within-level portals
-    portalA.linkTo(portalB);
-    portalB.linkTo(portalA);
-
-    // Add level-specific decorations
-    this.addDecorations(scene, world);
-  }
-
-  private addDecorations(scene: THREE.Scene, world: RAPIER.World): void {
-    // Ramp structure (with collision)
-    this.createBox(
-      scene,
-      world,
-      new THREE.Vector3(6, 1, 0),
-      new THREE.Vector3(4, 0.2, 6),
-      0x886644,
-      new THREE.Euler(0, 0, -Math.PI / 8)
-    );
-
-    // Some boxes scattered around (with collision)
-    const boxPositions = [
-      new THREE.Vector3(-4, 0.5, -3),
-      new THREE.Vector3(-3, 0.5, 2),
-      new THREE.Vector3(4, 0.5, 4),
-      new THREE.Vector3(-4, 1.5, -3), // Stacked
-    ];
-
-    for (const pos of boxPositions) {
-      this.createBox(scene, world, pos, new THREE.Vector3(1, 1, 1), 0x44aa44);
-    }
-
-    // Walls to contain the level (match skybox color)
-    this.addContainmentWalls(scene, world);
-  }
-
-  private addContainmentWalls(scene: THREE.Scene, world: RAPIER.World): void {
-    // North wall
+    // Entry platform
     this.createBox(
       scene, world,
-      new THREE.Vector3(0, 10, -50),
-      new THREE.Vector3(100, 20, 1),
-      0x111111
+      new THREE.Vector3(0, 0.25, 18),
+      new THREE.Vector3(8, 0.5, 8),
+      0x554444
     );
 
-    // South wall
-    this.createBox(
+    // === Horizontal Portal Pair (side-to-side test) ===
+    
+    // Left portal (orange)
+    const portalLeft = this.addPortal(
       scene, world,
-      new THREE.Vector3(0, 10, 50),
-      new THREE.Vector3(100, 20, 1),
-      0x111111
+      new THREE.Vector3(-15, 2, 0),
+      new THREE.Euler(0, Math.PI / 2, 0), // Facing +X
+      0xff8800
     );
 
-    // East wall
-    this.createBox(
+    // Right portal (orange)
+    const portalRight = this.addPortal(
       scene, world,
-      new THREE.Vector3(50, 10, 0),
-      new THREE.Vector3(1, 20, 100),
-      0x111111
+      new THREE.Vector3(15, 2, 0),
+      new THREE.Euler(0, -Math.PI / 2, 0), // Facing -X
+      0xff8800
     );
 
-    // West wall
+    portalLeft.linkTo(portalRight);
+    portalRight.linkTo(portalLeft);
+
+    // Platforms at each side portal
+    this.createBox(scene, world, new THREE.Vector3(-15, 0.5, 0), new THREE.Vector3(4, 1, 4), 0x664422);
+    this.createBox(scene, world, new THREE.Vector3(15, 0.5, 0), new THREE.Vector3(4, 1, 4), 0x664422);
+
+    // === Floor-to-Wall Portal Test ===
+    
+    // Floor portal (purple) - you fall in
+    const portalFloor = this.addPortal(
+      scene, world,
+      new THREE.Vector3(8, 0.05, -10),
+      new THREE.Euler(-Math.PI / 2, 0, 0), // Facing up
+      0x8800ff
+    );
+
+    // Wall portal (purple) - you fly out
+    const portalWall = this.addPortal(
+      scene, world,
+      new THREE.Vector3(-8, 3, -15),
+      new THREE.Euler(0, Math.PI / 4, 0),
+      0x8800ff
+    );
+
+    portalFloor.linkTo(portalWall);
+    portalWall.linkTo(portalFloor);
+
+    // Raised platform to jump from (into floor portal)
     this.createBox(
       scene, world,
-      new THREE.Vector3(-50, 10, 0),
-      new THREE.Vector3(1, 20, 100),
-      0x111111
+      new THREE.Vector3(8, 2, -5),
+      new THREE.Vector3(4, 4, 4),
+      0x446644
+    );
+
+    // Landing area near wall portal
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(-12, 0.25, -12),
+      new THREE.Vector3(8, 0.5, 8),
+      0x446644
+    );
+
+    // === Center Area ===
+    
+    // Red landmark cube
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(0, 1, 0),
+      new THREE.Vector3(2, 2, 2),
+      0xff0000
+    );
+
+    // === Exit Portal to Level 3 ===
+    
+    // Gateway arch
+    this.createBox(scene, world, new THREE.Vector3(-2.5, 2.5, -25), new THREE.Vector3(0.5, 5, 0.5), 0x555555);
+    this.createBox(scene, world, new THREE.Vector3(2.5, 2.5, -25), new THREE.Vector3(0.5, 5, 0.5), 0x555555);
+    this.createBox(scene, world, new THREE.Vector3(0, 5.5, -25), new THREE.Vector3(6, 0.5, 0.5), 0x555555);
+
+    // Exit portal (green)
+    this.addPortal(
+      scene, world,
+      new THREE.Vector3(0, 2, -25),
+      new THREE.Euler(0, 0, 0),
+      0x00ff00,
+      { enableLightning: true, enableExpansion: true }
     );
   }
 }

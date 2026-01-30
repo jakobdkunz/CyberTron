@@ -3,8 +3,9 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { LevelChunk } from './LevelChunk';
 
 /**
- * Level1 - Starting level (converted from POC)
- * Contains the blue cube and within-level portal pair
+ * Level 1 - Testing Ground A
+ * Flat area for portal mechanics testing
+ * Player spawns here, exit portal leads to Level 2
  */
 export class Level1 extends LevelChunk {
   constructor() {
@@ -12,33 +13,32 @@ export class Level1 extends LevelChunk {
   }
 
   protected build(scene: THREE.Scene, world: RAPIER.World): void {
-    // Ground
+    // Ground - dark gray
     this.createGround(scene, world, 100, 0x333333);
 
+    // === Portal Test Area (left side) ===
+    
     // Blue cube under Portal B - demonstrates portal rendering
     this.createBox(
-      scene,
-      world,
-      new THREE.Vector3(0, 1.5, -8),
+      scene, world,
+      new THREE.Vector3(-10, 1.5, -8),
       new THREE.Vector3(3, 3, 3),
       0x0000ff
     );
 
     // Portal B: Above cube, looking DOWN (magenta) - within-level portal
     const portalB = this.addPortal(
-      scene,
-      world,
-      new THREE.Vector3(0, 6, -8),
+      scene, world,
+      new THREE.Vector3(-10, 6, -8),
       new THREE.Euler(Math.PI / 2, 0, 0),
       0xff00ff
     );
 
-    // Portal A: Left side of view (cyan) - within-level portal pair with B
+    // Portal A: Near spawn (cyan) - within-level portal pair with B
     const portalA = this.addPortal(
-      scene,
-      world,
-      new THREE.Vector3(-2, 2, 0),
-      new THREE.Euler(0, 0, 0),
+      scene, world,
+      new THREE.Vector3(-5, 2, 0),
+      new THREE.Euler(0, Math.PI / 4, 0),
       0x00ffff
     );
 
@@ -46,31 +46,63 @@ export class Level1 extends LevelChunk {
     portalA.linkTo(portalB);
     portalB.linkTo(portalA);
 
-    // Portal to Level 2 (green) - cross-level portal with effects
+    // === Spawn Area Decorations ===
+    
+    // Platform near spawn
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(0, 0.25, 0),
+      new THREE.Vector3(6, 0.5, 6),
+      0x444444
+    );
+
+    // Some pillars around spawn
+    this.createCylinder(scene, world, new THREE.Vector3(5, 2, -5), 0.5, 4, 0x666666);
+    this.createCylinder(scene, world, new THREE.Vector3(-5, 2, -5), 0.5, 4, 0x666666);
+
+    // === Exit Portal to Level 2 (forward direction) ===
+    
+    // Gateway structure
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(0, 2.5, -20),
+      new THREE.Vector3(0.5, 5, 0.5),
+      0x555555
+    );
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(5, 2.5, -20),
+      new THREE.Vector3(0.5, 5, 0.5),
+      0x555555
+    );
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(2.5, 5.5, -20),
+      new THREE.Vector3(6, 0.5, 0.5),
+      0x555555
+    );
+
+    // Exit portal (green) - leads to Level 2
     this.addPortal(
-      scene,
-      world,
-      new THREE.Vector3(5, 2, 0),
-      new THREE.Euler(0, -Math.PI / 2, 0), // Facing right
+      scene, world,
+      new THREE.Vector3(2.5, 2, -20),
+      new THREE.Euler(0, 0, 0), // Facing player (toward +Z)
       0x00ff00,
       { enableLightning: true, enableExpansion: true }
     );
 
-    // Add some decorative elements
-    this.addDecorations(scene, world);
-  }
-
-  private addDecorations(scene: THREE.Scene, world: RAPIER.World): void {
-    // Some pillars to make the level more interesting
-    const pillarPositions = [
-      new THREE.Vector3(5, 2, -5),
-      new THREE.Vector3(-5, 2, -5),
-      new THREE.Vector3(5, 2, 5),
-      new THREE.Vector3(-5, 2, 5),
-    ];
-
-    for (const pos of pillarPositions) {
-      this.createCylinder(scene, world, pos, 0.5, 4, 0x666666);
-    }
+    // Sign post
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(7, 1.5, -20),
+      new THREE.Vector3(0.2, 3, 0.2),
+      0x8B4513
+    );
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(7, 2.5, -20),
+      new THREE.Vector3(2, 1, 0.1),
+      0x228B22
+    );
   }
 }
