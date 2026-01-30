@@ -3,7 +3,7 @@ import { Portal } from '../entities/Portal';
 
 const GRAPPLE_BASE_DISTANCE = 25;   // Shorter default range
 const GRAPPLE_REEL_SPEED = 0.3;     // How fast rope shortens per frame
-const GRAPPLE_STOP_DISTANCE = 1.5;  // Stop reeling when this close
+const GRAPPLE_STOP_DISTANCE = 3.0;  // Stop reeling when this close (prevents pulling into walls)
 const GRAPPLE_MAX_PORTALS = 3; // Max portals to traverse in one grapple
 
 // Hand offset from camera (right hand holding grapple gun)
@@ -53,6 +53,7 @@ export class GrappleSystem {
     this.ropeLine = new THREE.Line(ropeGeo, ropeMat);
     this.ropeLine.visible = false;
     this.ropeLine.frustumCulled = false;
+    this.ropeLine.userData.isGrappleVisual = true; // Skip in raycasts
     this.scene.add(this.ropeLine);
     
     // Hook at the end
@@ -60,6 +61,7 @@ export class GrappleSystem {
     const hookMat = new THREE.MeshBasicMaterial({ color: 0x00ff00 });
     this.hookMesh = new THREE.Mesh(hookGeo, hookMat);
     this.hookMesh.visible = false;
+    this.hookMesh.userData.isGrappleVisual = true; // Skip in raycasts
     this.scene.add(this.hookMesh);
   }
   
@@ -329,9 +331,10 @@ export class GrappleSystem {
     // Find closest non-portal intersection
     let closestHit: THREE.Intersection | null = null;
     for (const hit of intersections) {
-      // Skip portal meshes and transparent objects
+      // Skip portal meshes, particles, and grapple visuals
       if (hit.object.userData.isPortal) continue;
-      if (hit.object instanceof THREE.Points) continue; // Skip particles
+      if (hit.object.userData.isGrappleVisual) continue;
+      if (hit.object instanceof THREE.Points) continue;
       
       closestHit = hit;
       break;

@@ -162,9 +162,11 @@ export class Game {
       const anchorPoint = this.grappleSystem.getAnchorPoint();
       const ropeLength = this.grappleSystem.getRopeLength();
       
-      // Reel in the rope at a constant rate (also slowed)
-      if (!this.isSlowdown || Math.random() < this.SLOWDOWN_FACTOR) {
-        this.grappleSystem.reelIn();
+      // Reel in the rope at a constant rate (also slowed), but stop when near target
+      if (!this.grappleSystem.hasReachedTarget()) {
+        if (!this.isSlowdown || Math.random() < this.SLOWDOWN_FACTOR) {
+          this.grappleSystem.reelIn();
+        }
       }
       
       // Update swing physics (handles gravity, input, movement)

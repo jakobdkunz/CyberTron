@@ -155,15 +155,15 @@ export class Portal {
     this.border.position.copy(position);
     this.border.rotation.copy(rotation);
     this.border.userData.isPortal = true; // Mark for grapple raycast to skip
-    scene.add(this.border);
+    // Border hidden - particle effects create the visual instead
 
     // Camera for rendering portal view
     this.camera = new THREE.PerspectiveCamera(75, 1, 0.1, 1000);
 
+    // Always enable spark particle effects for visual border
+    this.enableSparks();
+    
     // Initialize optional effects
-    if (options?.enableLightning) {
-      this.enableSparks();
-    }
     if (options?.enableExpansion) {
       this.enableExpansion();
     }

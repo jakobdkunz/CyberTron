@@ -3,20 +3,27 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { InputManager } from '../core/InputManager';
 import { PLAYER_HEIGHT, PLAYER_RADIUS, JUMP_FORCE, GRAVITY } from '../types';
 
+// =============================================================================
+// PHYSICS CONSTANTS - All velocities are in units per SECOND for consistency
+// =============================================================================
+
 // Roll correction speed (higher = faster correction)
-const ROLL_CORRECTION_SPEED = 8; // Corrects in ~0.2-0.3 seconds
+const ROLL_CORRECTION_SPEED = 8;
 
-// Friction constants
-const GROUND_FRICTION = 0.85; // Horizontal momentum decay when grounded (lower = more friction)
-const AIR_FRICTION = 0.92;    // Horizontal momentum decay in air (original value)
-const MOMENTUM_MIN = 0.01;    // Below this, momentum is zeroed
-const MOMENTUM_MAX = 0.5;     // Cap on horizontal momentum magnitude
+// Ground movement - responsive with quick direction changes
+const GROUND_BASE_SPEED = 12.0;     // Speed reached quickly (units/sec)
+const GROUND_MAX_SPEED = 18.0;      // Max speed with sustained running (units/sec)
+const GROUND_ACCEL = 80.0;          // How fast we accelerate toward target (units/sec²)
+const GROUND_DECEL = 60.0;          // How fast we stop when no input (units/sec²)
+const GROUND_SPEED_BUILDUP = 3.0;   // How fast max speed increases from base to max (units/sec²)
 
-// Running acceleration curve (exponential decay - fast to 0.25, slow after)
-const RUN_MAX_SPEED = 0.80;     // Max speed cap
-const RUN_ACCEL_RATE = 2.0;     // Base acceleration (per second)
-const RUN_ACCEL_DECAY = 8.0;    // How fast acceleration drops off with speed
-const RUN_DECEL_RATE = 3.0;     // Deceleration when not moving (per second)
+// Air movement - preserve momentum, moderate steering
+const AIR_MAX_SPEED = 12.0;         // Max speed achievable from air input (units/sec)
+const AIR_ACCEL = 25.0;             // Air steering acceleration (units/sec²)
+const AIR_FRICTION = 0.5;           // Air friction (units/sec² equivalent)
+
+// Minimum speed threshold
+const SPEED_MIN = 0.1;              // Below this, velocity is zeroed (units/sec)
 
 /**
  * Player - First-person character with physics and portal-compatible momentum
@@ -25,32 +32,34 @@ export class Player {
   body: RAPIER.RigidBody;
   camera: THREE.PerspectiveCamera;
 
+  private world: RAPIER.World;
   private controller: RAPIER.KinematicCharacterController;
   private input: InputManager;
 
-  // Velocity tracking for momentum preservation through portals
-  private velocity = new THREE.Vector3();
-  private verticalVelocity = 0;
-  private horizontalMomentum = new THREE.Vector3(); // Carried momentum (e.g., from grapple, portal exit)
-
+  // ==========================================================================
+  // VELOCITY STATE - All velocities are in units per SECOND
+  // ==========================================================================
+  
+  // Core velocity (units/sec) - this is the source of truth for movement
+  private horizontalVelocity = new THREE.Vector3(); // X/Z velocity
+  private verticalVelocity = 0;                     // Y velocity (gravity, jumps)
+  
+  // Frame movement (computed each frame for collision detection)
+  private frameMovement = new THREE.Vector3();
+  
+  // Swing velocity (separate system for grapple physics)
+  private swingVelocity = new THREE.Vector3();      // units/sec during swing
+  
+  // State
   private isGrounded = true;
   private prevPosition = new THREE.Vector3();
-
-  // Roll correction for portal exits (Portal-style "landing on your feet")
-  private currentRoll = 0; // Current camera roll (radians)
-
-  // External forces (e.g., grapple pull)
-  private externalForce = new THREE.Vector3();
   
-  // Swing physics (separate from normal movement to avoid fighting the character controller)
-  private swingVelocity = new THREE.Vector3();
+  // Roll correction for portal exits (Portal-style "landing on your feet")
+  private currentRoll = 0;
   
   // Double jump
   private hasDoubleJump = true;
-  private wasSpaceDown = false; // Track for edge detection
-  
-  // Running acceleration
-  private runSpeed = 0; // Current running speed (builds up over time)
+  private wasSpaceDown = false;
 
   currentLevelId = 0;
 
@@ -60,6 +69,7 @@ export class Player {
     input: InputManager,
     startPos: THREE.Vector3
   ) {
+    this.world = world;
     this.camera = camera;
     this.input = input;
 
@@ -98,10 +108,14 @@ export class Player {
   }
 
   /**
-   * Get current velocity (for portal momentum transfer)
+   * Get current velocity in units/sec (for portal momentum transfer)
    */
   getVelocity(): THREE.Vector3 {
-    return this.velocity.clone();
+    return new THREE.Vector3(
+      this.horizontalVelocity.x,
+      this.verticalVelocity,
+      this.horizontalVelocity.z
+    );
   }
 
   /**
@@ -126,24 +140,17 @@ export class Player {
   }
 
   /**
-   * Apply an external force (e.g., from grapple hook)
-   * Adds to momentum which persists with friction
+   * Set velocity directly (units/sec)
    */
-  applyForce(force: THREE.Vector3): void {
-    this.externalForce.add(force);
-  }
-  
-  /**
-   * Set momentum directly (e.g., for grapple release)
-   */
-  setMomentum(momentum: THREE.Vector3): void {
-    this.horizontalMomentum.set(momentum.x, 0, momentum.z);
-    this.verticalVelocity = momentum.y / (1 / 60); // Convert to per-second
+  setVelocity(velocity: THREE.Vector3): void {
+    this.horizontalVelocity.set(velocity.x, 0, velocity.z);
+    this.verticalVelocity = velocity.y;
   }
 
   /**
    * Apply rope constraint - proper pendulum physics
    * Constrains position to rope length, converts velocity to tangential
+   * RESPECTS COLLISION - slides along surfaces instead of going through them
    */
   applyRopeConstraint(anchorPoint: THREE.Vector3, ropeLength: number): void {
     const currentPos = this.camera.position.clone();
@@ -158,14 +165,32 @@ export class Player {
     
     // If rope is taut (at or beyond rope length), enforce constraints
     if (currentDistance >= ropeLength) {
-      // 1. POSITION CONSTRAINT: Snap to rope length
+      // 1. POSITION CONSTRAINT: Move toward rope length, sliding along surfaces
       const targetPos = anchorPoint.clone().sub(ropeDir.clone().multiplyScalar(ropeLength));
-      this.body.setTranslation({
-        x: targetPos.x,
-        y: targetPos.y - PLAYER_HEIGHT / 2,
-        z: targetPos.z,
-      }, true);
-      this.updateCameraFromBody();
+      const bodyPos = this.body.translation();
+      const correction = new THREE.Vector3(
+        targetPos.x - bodyPos.x,
+        (targetPos.y - PLAYER_HEIGHT / 2) - bodyPos.y,
+        targetPos.z - bodyPos.z
+      );
+      
+      if (correction.length() > 0.001) {
+        // Use character controller which handles collision + sliding properly
+        this.controller.computeColliderMovement(this.body.collider(0), {
+          x: correction.x,
+          y: correction.y,
+          z: correction.z,
+        });
+        const corrected = this.controller.computedMovement();
+        
+        // Apply the collision-corrected movement
+        this.body.setTranslation({
+          x: bodyPos.x + corrected.x,
+          y: bodyPos.y + corrected.y,
+          z: bodyPos.z + corrected.z,
+        }, true);
+        this.updateCameraFromBody();
+      }
       
       // 2. VELOCITY CONSTRAINT: Remove outward radial component from swingVelocity
       // radialSpeed > 0 means moving toward anchor, < 0 means moving away
@@ -182,7 +207,7 @@ export class Player {
   }
 
   update(dt: number, timeScale: number = 1.0): void {
-    // Store previous position BEFORE we update (camera position is always current)
+    // Store previous position for portal crossing detection
     this.prevPosition.copy(this.camera.position);
 
     // Smoothly correct roll toward 0 (Portal-style "landing on feet")
@@ -195,115 +220,170 @@ export class Player {
       }
     }
 
-    // Movement input (relative to player facing) - scaled by timeScale for slowdown
-    const inputMove = new THREE.Vector3();
-    if (this.input.isKeyDown('KeyW')) inputMove.z -= 1;
-    if (this.input.isKeyDown('KeyS')) inputMove.z += 1;
-    if (this.input.isKeyDown('KeyA')) inputMove.x -= 1;
-    if (this.input.isKeyDown('KeyD')) inputMove.x += 1;
-    
-    // Update run speed using exponential decay acceleration
-    // accel = rate * e^(-decay * speed) - fast at 0, drops off exponentially
-    const isMoving = inputMove.lengthSq() > 0;
-    if (isMoving && this.runSpeed < RUN_MAX_SPEED) {
-      // Exponential decay: acceleration drops off based on current speed
-      // At 0: full rate. At 0.25: ~14% of rate. At 0.5: ~2% of rate.
-      const accel = RUN_ACCEL_RATE * Math.exp(-RUN_ACCEL_DECAY * this.runSpeed);
-      this.runSpeed = Math.min(RUN_MAX_SPEED, this.runSpeed + accel * dt);
-    } else if (!isMoving) {
-      // Decelerate when not moving
-      this.runSpeed = Math.max(0, this.runSpeed - RUN_DECEL_RATE * dt);
-    }
-    
-    inputMove.normalize().multiplyScalar(this.runSpeed * timeScale);
-    inputMove.applyEuler(new THREE.Euler(0, this.input.rotation.x, 0));
+    // Get input direction (normalized, in world space based on camera yaw)
+    const inputDir = new THREE.Vector3();
+    if (this.input.isKeyDown('KeyW')) inputDir.z -= 1;
+    if (this.input.isKeyDown('KeyS')) inputDir.z += 1;
+    if (this.input.isKeyDown('KeyA')) inputDir.x -= 1;
+    if (this.input.isKeyDown('KeyD')) inputDir.x += 1;
+    const hasInput = inputDir.lengthSq() > 0;
+    if (hasInput) inputDir.normalize();
+    inputDir.applyEuler(new THREE.Euler(0, this.input.rotation.x, 0));
 
-    // NORMAL MOVEMENT: Use character controller
-    // Jump (with double jump support)
+    // =========================================================================
+    // JUMPING
+    // =========================================================================
     const isSpaceDown = this.input.isKeyDown('Space');
     const spaceJustPressed = isSpaceDown && !this.wasSpaceDown;
     
     if (spaceJustPressed) {
       if (this.isGrounded) {
-        // Normal jump from ground
         this.verticalVelocity = JUMP_FORCE;
         this.isGrounded = false;
       } else if (this.hasDoubleJump) {
-        // Double jump in air
-        this.verticalVelocity = JUMP_FORCE;
+        this.verticalVelocity = this.verticalVelocity > 0 
+          ? this.verticalVelocity + JUMP_FORCE 
+          : JUMP_FORCE;
         this.hasDoubleJump = false;
       }
     }
     this.wasSpaceDown = isSpaceDown;
 
-    // Apply gravity
+    // =========================================================================
+    // GRAVITY (always applies)
+    // =========================================================================
     this.verticalVelocity -= GRAVITY * dt;
 
-    // Apply external forces to momentum (accumulates)
-    this.horizontalMomentum.x += this.externalForce.x;
-    this.horizontalMomentum.z += this.externalForce.z;
-    this.verticalVelocity += this.externalForce.y;
-    
-    // Clear external force
-    this.externalForce.set(0, 0, 0);
+    // =========================================================================
+    // HORIZONTAL MOVEMENT - Different rules for ground vs air
+    // =========================================================================
+    const currentSpeed = this.horizontalVelocity.length();
+    const scaledDt = dt * timeScale; // For slowdown effect
 
-    // Input movement also builds momentum (so you coast when releasing keys)
-    const inputContribution = 0.08;
-    this.horizontalMomentum.x += inputMove.x * inputContribution;
-    this.horizontalMomentum.z += inputMove.z * inputContribution;
-
-    // Apply friction to horizontal momentum
-    const friction = this.isGrounded ? GROUND_FRICTION : AIR_FRICTION;
-    this.horizontalMomentum.multiplyScalar(friction);
-    
-    // Cap momentum to prevent crazy speeds
-    const momentumMag = this.horizontalMomentum.length();
-    if (momentumMag > MOMENTUM_MAX) {
-      this.horizontalMomentum.multiplyScalar(MOMENTUM_MAX / momentumMag);
+    if (this.isGrounded) {
+      // === GROUND MOVEMENT ===
+      // Responsive: accelerate TOWARD target velocity (handles direction changes)
+      // Speed builds from BASE to MAX over time while running
+      
+      if (hasInput) {
+        // Calculate target speed: starts at BASE, builds to MAX while running
+        const speedAlongInput = this.horizontalVelocity.dot(inputDir);
+        const currentTargetSpeed = Math.max(GROUND_BASE_SPEED, 
+          Math.min(GROUND_MAX_SPEED, speedAlongInput + GROUND_SPEED_BUILDUP * scaledDt));
+        
+        // Target velocity is input direction at target speed
+        const targetVelocity = inputDir.clone().multiplyScalar(currentTargetSpeed);
+        
+        // Accelerate toward target velocity
+        const toTarget = targetVelocity.clone().sub(this.horizontalVelocity);
+        const distToTarget = toTarget.length();
+        
+        if (distToTarget > SPEED_MIN) {
+          // Accelerate toward target, but don't overshoot
+          const accelAmount = Math.min(GROUND_ACCEL * scaledDt, distToTarget);
+          this.horizontalVelocity.add(toTarget.normalize().multiplyScalar(accelAmount));
+        } else {
+          this.horizontalVelocity.copy(targetVelocity);
+        }
+        
+      } else {
+        // No input: decelerate to stop
+        if (currentSpeed > SPEED_MIN) {
+          const decelAmount = GROUND_DECEL * scaledDt;
+          const newSpeed = Math.max(0, currentSpeed - decelAmount);
+          if (newSpeed < SPEED_MIN) {
+            this.horizontalVelocity.set(0, 0, 0);
+          } else {
+            this.horizontalVelocity.multiplyScalar(newSpeed / currentSpeed);
+          }
+        }
+      }
+      
+    } else {
+      // === AIR MOVEMENT ===
+      // Can steer to redirect momentum, but can't build speed beyond AIR_MAX_SPEED
+      
+      if (hasInput) {
+        // Target: input direction at current speed (or AIR_MAX_SPEED if slower)
+        const targetSpeed = Math.max(Math.min(currentSpeed, GROUND_MAX_SPEED), AIR_MAX_SPEED);
+        const targetVelocity = inputDir.clone().multiplyScalar(
+          Math.min(targetSpeed, Math.max(currentSpeed, AIR_MAX_SPEED))
+        );
+        
+        // Steer toward target - this redirects momentum rather than just adding
+        const toTarget = targetVelocity.clone().sub(this.horizontalVelocity);
+        const distToTarget = toTarget.length();
+        
+        if (distToTarget > SPEED_MIN) {
+          const steerAmount = Math.min(AIR_ACCEL * scaledDt, distToTarget);
+          this.horizontalVelocity.add(toTarget.normalize().multiplyScalar(steerAmount));
+        }
+        
+        // Don't let air input BUILD speed beyond AIR_MAX_SPEED
+        // But preserve higher speeds from jumps/grapples
+        const newSpeed = this.horizontalVelocity.length();
+        if (newSpeed > currentSpeed && newSpeed > AIR_MAX_SPEED) {
+          // We gained speed and are above air max - cap at the higher of current or air max
+          this.horizontalVelocity.multiplyScalar(Math.max(currentSpeed, AIR_MAX_SPEED) / newSpeed);
+        }
+      } else {
+        // No input: slow friction decay
+        if (currentSpeed > SPEED_MIN) {
+          const newSpeed = Math.max(0, currentSpeed - AIR_FRICTION * scaledDt);
+          if (newSpeed < SPEED_MIN) {
+            this.horizontalVelocity.set(0, 0, 0);
+          } else {
+            this.horizontalVelocity.multiplyScalar(newSpeed / currentSpeed);
+          }
+        }
+      }
     }
     
-    // Zero out tiny momentum values
-    if (momentumMag < MOMENTUM_MIN) {
-      this.horizontalMomentum.set(0, 0, 0);
+    // Clean up tiny velocities
+    if (this.horizontalVelocity.length() < SPEED_MIN) {
+      this.horizontalVelocity.set(0, 0, 0);
     }
 
-    // Total movement = direct input + momentum (momentum also scaled by timeScale)
-    const scaledMomentum = this.horizontalMomentum.clone().multiplyScalar(timeScale);
-    const totalHorizontal = inputMove.clone().multiplyScalar(0.7).add(scaledMomentum);
+    // =========================================================================
+    // COLLISION DETECTION AND RESPONSE
+    // =========================================================================
+    
+    // Convert velocity (units/sec) to frame movement (units/frame)
+    this.frameMovement.set(
+      this.horizontalVelocity.x * scaledDt,
+      this.verticalVelocity * scaledDt,
+      this.horizontalVelocity.z * scaledDt
+    );
 
-    // Build velocity vector
-    this.velocity.set(totalHorizontal.x, this.verticalVelocity * dt, totalHorizontal.z);
-
-    // Compute movement with collision
+    // Use character controller for collision
     this.controller.computeColliderMovement(this.body.collider(0), {
-      x: this.velocity.x,
-      y: this.velocity.y,
-      z: this.velocity.z,
+      x: this.frameMovement.x,
+      y: this.frameMovement.y,
+      z: this.frameMovement.z,
     });
     const corrected = this.controller.computedMovement();
 
-    // Check if grounded
-    if (this.controller.computedGrounded()) {
-      const wasInAir = !this.isGrounded;
-      this.isGrounded = true;
-      if (this.verticalVelocity < 0) this.verticalVelocity = 0;
-      // Clear vertical momentum when grounded
-      this.horizontalMomentum.y = 0;
-      // Reset double jump when landing
-      this.hasDoubleJump = true;
+    // CRITICAL: Sync velocity to actual movement achieved
+    // This ensures hitting walls properly affects velocity
+    if (scaledDt > 0.0001) {
+      // Calculate what velocity would produce this movement
+      const achievedHorizSpeed = Math.sqrt(corrected.x ** 2 + corrected.z ** 2) / scaledDt;
+      const requestedHorizSpeed = this.horizontalVelocity.length();
       
-      // Sync runSpeed from current horizontal velocity when landing
-      // corrected is per-frame movement, runSpeed is used as inputMove multiplier (* 0.7)
-      // So: runSpeed ≈ horizontalMovement / 0.7
-      if (wasInAir) {
-        const horizontalMove = Math.sqrt(corrected.x ** 2 + corrected.z ** 2);
-        const estimatedRunSpeed = horizontalMove / 0.7;
-        this.runSpeed = Math.max(this.runSpeed, Math.min(estimatedRunSpeed, RUN_MAX_SPEED));
+      // If we achieved significantly less than requested, reduce velocity
+      if (requestedHorizSpeed > SPEED_MIN && achievedHorizSpeed < requestedHorizSpeed * 0.9) {
+        // Scale velocity to match what we actually achieved
+        const ratio = achievedHorizSpeed / requestedHorizSpeed;
+        this.horizontalVelocity.multiplyScalar(ratio);
       }
     }
 
-    // Update velocity to reflect actual movement (for accurate portal transfer)
-    this.velocity.set(corrected.x, corrected.y, corrected.z);
+    // Check if grounded
+    if (this.controller.computedGrounded()) {
+      this.isGrounded = true;
+      if (this.verticalVelocity < 0) this.verticalVelocity = 0;
+      this.hasDoubleJump = true;
+    }
 
     // Apply movement
     const pos = this.body.translation();
@@ -317,7 +397,8 @@ export class Player {
   }
 
   /**
-   * Update while swinging on grapple - uses direct physics instead of character controller
+   * Update while swinging on grapple - uses shape casting for collision
+   * with pendulum physics applied via rope constraint
    * Note: ropeLength and anchorPoint are passed so we can check if rope is slack
    */
   updateSwinging(dt: number, anchorPoint: THREE.Vector3 | null, ropeLength: number): void {
@@ -357,21 +438,83 @@ export class Player {
     this.swingVelocity.x += inputMove.x * inputInfluence * dt;
     this.swingVelocity.z += inputMove.z * inputInfluence * dt;
     
-    // Compute movement
+    // Compute proposed movement from swing velocity
     const proposedMove = this.swingVelocity.clone().multiplyScalar(dt);
     
-    // Apply movement directly (constraint will fix position afterward if needed)
+    // Use shape casting for collision detection (no walking-specific behaviors)
     const bodyPos = this.body.translation();
+    const collider = this.body.collider(0);
+    const shape = collider.shape;
+    const shapeRot = collider.rotation();
+    
+    let actualMove = new THREE.Vector3();
+    
+    // Collision detection and response with sliding
+    const maxIterations = 3; // Handle corner cases with multiple surfaces
+    let remainingMove = proposedMove.clone();
+    actualMove.set(0, 0, 0);
+    
+    for (let i = 0; i < maxIterations && remainingMove.length() > 0.0001; i++) {
+      const shapeVel = { x: remainingMove.x, y: remainingMove.y, z: remainingMove.z };
+      const currentPos = {
+        x: bodyPos.x + actualMove.x,
+        y: bodyPos.y + actualMove.y,
+        z: bodyPos.z + actualMove.z
+      };
+      
+      // Cast the player's shape along the remaining movement direction
+      const hit = this.world.castShape(
+        currentPos,
+        shapeRot,
+        shapeVel,
+        shape,
+        0.0,   // targetDistance: hit when shapes touch
+        1.0,   // maxToi: cast exactly the length of our velocity
+        false, // Don't stop at penetration - may already be touching surfaces
+        undefined, // filterFlags
+        undefined, // filterGroups  
+        collider,  // filterExcludeCollider: exclude self
+        undefined  // filterExcludeRigidBody
+      );
+      
+      if (hit && hit.time_of_impact < 0.999) {
+        // Hit something - move up to just before collision
+        const safeT = Math.max(0, hit.time_of_impact - 0.01);
+        const moveBeforeHit = remainingMove.clone().multiplyScalar(safeT);
+        actualMove.add(moveBeforeHit);
+        
+        // Get collision normal (normal2 points from obstacle toward player)
+        // We want the surface normal pointing away from obstacle, so use normal2
+        const normal = new THREE.Vector3(hit.normal2.x, hit.normal2.y, hit.normal2.z).normalize();
+        
+        // Remove velocity component going into the surface
+        // velAlongNormal > 0 means velocity points same direction as normal (away from surface) - OK
+        // velAlongNormal < 0 means velocity points into the surface - need to remove
+        const velAlongNormal = this.swingVelocity.dot(normal);
+        if (velAlongNormal < 0) {
+          // Remove the component going into the surface
+          this.swingVelocity.sub(normal.clone().multiplyScalar(velAlongNormal));
+        }
+        
+        // Calculate remaining movement after removing the component into the surface
+        const moveAfterHit = remainingMove.clone().multiplyScalar(1.0 - safeT);
+        const moveAlongNormal = normal.clone().multiplyScalar(moveAfterHit.dot(normal));
+        remainingMove = moveAfterHit.sub(moveAlongNormal); // Slide along surface
+      } else {
+        // No collision - use all remaining movement
+        actualMove.add(remainingMove);
+        break;
+      }
+    }
+    
+    // Apply movement
     this.body.setTranslation({
-      x: bodyPos.x + proposedMove.x,
-      y: bodyPos.y + proposedMove.y,
-      z: bodyPos.z + proposedMove.z,
+      x: bodyPos.x + actualMove.x,
+      y: bodyPos.y + actualMove.y,
+      z: bodyPos.z + actualMove.z,
     }, true);
     
     this.updateCameraFromBody();
-    
-    // Update velocity tracker for portal transfers
-    this.velocity.copy(proposedMove);
     
     // Not grounded while swinging
     this.isGrounded = false;
@@ -379,51 +522,23 @@ export class Player {
   
   /**
    * Start swinging - capture current velocity into swing system
-   * Called with the current input state to compute true velocity
+   * Both systems now use units/sec, so this is a direct transfer
    */
   startSwinging(): void {
-    // Get current input for velocity calculation
-    const inputMove = new THREE.Vector3();
-    if (this.input.isKeyDown('KeyW')) inputMove.z -= 1;
-    if (this.input.isKeyDown('KeyS')) inputMove.z += 1;
-    if (this.input.isKeyDown('KeyA')) inputMove.x -= 1;
-    if (this.input.isKeyDown('KeyD')) inputMove.x += 1;
-    inputMove.normalize().multiplyScalar(0.2);
-    inputMove.applyEuler(new THREE.Euler(0, this.input.rotation.x, 0));
-    
-    // Calculate total horizontal velocity (same formula as update())
-    // totalHorizontal = inputMove * 0.7 + horizontalMomentum
-    const totalHorizontal = inputMove.clone().multiplyScalar(0.7).add(this.horizontalMomentum);
-    
-    // Convert to per-second velocity for swing system
-    // horizontalMomentum and inputMove contribution are per-frame, so multiply by 60
     this.swingVelocity.set(
-      totalHorizontal.x * 60,
-      this.verticalVelocity, // Already per-second
-      totalHorizontal.z * 60
+      this.horizontalVelocity.x,
+      this.verticalVelocity,
+      this.horizontalVelocity.z
     );
   }
   
   /**
-   * Stop swinging - transfer swing velocity back to normal momentum
+   * Stop swinging - transfer swing velocity back to normal movement
+   * Both systems use units/sec, so this is a direct transfer
    */
   stopSwinging(): void {
-    // Transfer swing velocity back to momentum system
-    const dt = 1/60;
-    this.horizontalMomentum.set(
-      this.swingVelocity.x * dt,
-      0,
-      this.swingVelocity.z * dt
-    );
+    this.horizontalVelocity.set(this.swingVelocity.x, 0, this.swingVelocity.z);
     this.verticalVelocity = this.swingVelocity.y;
-    
-    // Sync runSpeed from swing horizontal velocity
-    // swingVelocity is per-second, convert to per-frame then estimate runSpeed
-    const horizontalSwingMove = Math.sqrt(this.swingVelocity.x ** 2 + this.swingVelocity.z ** 2) * dt;
-    const estimatedRunSpeed = horizontalSwingMove / 0.7;
-    this.runSpeed = Math.max(this.runSpeed, Math.min(estimatedRunSpeed, RUN_MAX_SPEED));
-    
-    // Clear swing velocity
     this.swingVelocity.set(0, 0, 0);
   }
 
@@ -438,7 +553,8 @@ export class Player {
   }
 
   /**
-   * Teleport player through a portal with full momentum preservation
+   * Teleport player through a portal with full velocity preservation
+   * newVelocity should be in units/sec
    */
   teleportThroughPortal(
     newPos: THREE.Vector3,
@@ -452,38 +568,16 @@ export class Player {
     );
 
     // Extract yaw, pitch, and roll from quaternion
-    // The camera will start with this roll and smoothly correct to 0
-    // (Portal-style "landing on your feet")
     const euler = new THREE.Euler().setFromQuaternion(newQuat, 'YXZ');
-    const pitch = euler.x;
-    const yaw = euler.y;
-    const roll = euler.z;
-    
-    this.input.setRotation(yaw, pitch);
-    this.currentRoll = roll; // Will smoothly decay to 0
+    this.input.setRotation(euler.y, euler.x);
+    this.currentRoll = euler.z; // Will smoothly decay to 0
 
-    // Only preserve momentum if there's significant velocity (jumping/falling/launched)
-    // Normal walking velocity (~0.2) shouldn't carry momentum
-    const horizontalSpeed = Math.sqrt(newVelocity.x ** 2 + newVelocity.z ** 2);
-    const MOMENTUM_THRESHOLD = 0.3; // Only carry momentum above this speed
-
-    if (horizontalSpeed > MOMENTUM_THRESHOLD) {
-      this.horizontalMomentum.set(newVelocity.x, 0, newVelocity.z);
-    } else {
-      this.horizontalMomentum.set(0, 0, 0);
-    }
-
-    // Always preserve vertical velocity (for jumps/falls through portals)
-    this.verticalVelocity = newVelocity.y / (1 / 60); // Convert back from per-frame to per-second
-
-    // Update stored velocity
-    this.velocity.copy(newVelocity);
+    // Transfer velocity (already in units/sec)
+    this.horizontalVelocity.set(newVelocity.x, 0, newVelocity.z);
+    this.verticalVelocity = newVelocity.y;
 
     // Update camera immediately
     this.updateCameraFromBody();
-
-    // Don't update prevPosition here - let it be updated next frame
-    // This prevents immediate re-triggering of portal crossing
   }
 
   /**
