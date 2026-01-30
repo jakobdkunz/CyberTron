@@ -260,7 +260,7 @@ export class GrappleSystem {
   /**
    * Update visuals (call each frame when grappling)
    */
-  update(playerPos: THREE.Vector3, camera: THREE.PerspectiveCamera): void {
+  update(_playerPos: THREE.Vector3, camera: THREE.PerspectiveCamera): void {
     if (!this.isGrappling || !this.target || !this.ropeLine || !this.hookMesh) {
       return;
     }
