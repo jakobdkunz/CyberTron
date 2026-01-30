@@ -1,0 +1,681 @@
+import * as THREE from 'three';
+import RAPIER from '@dimforge/rapier3d-compat';
+import { portalVertexShader, portalFragmentShader } from '../rendering/shaders';
+import { PORTAL_RES } from '../types';
+
+// Portal dimensions
+const PORTAL_RADIUS = 2;
+const BORDER_THICKNESS = 0.08;  // Thinner border - particles create the visual
+
+// Spark particle effect settings
+const SPARK_COUNT = 4000;          // Total particles in pool
+const SPARK_SPAWN_RATE = 1500;     // Particles spawned per second
+
+// Ring particles (emanate outward from ring, creating fiery border)
+const RING_LIFETIME_MIN = 0.3;     // Lifetime before fade
+const RING_LIFETIME_MAX = 0.8;
+const RING_SPEED_MIN = 0.5;        // Slower outward emission
+const RING_SPEED_MAX = 1.5;
+const RING_SPIN_SPEED = 1.2;       // Slower spinning
+
+const SPARK_SIZE_START = 0.25;  // Bigger, more visible particles
+const SPARK_RING_MIN = 0.4;     // Minimum ring radius for sparks (visible from far away)
+
+// Expansion effect settings
+const EXPANSION_DISTANCE = 15; // Start expanding at this distance
+const EXPANSION_MIN_SCALE = 0.001; // Minimum portal scale when far away (nearly invisible)
+
+/**
+ * Portal configuration options
+ */
+export interface PortalOptions {
+  enableLightning?: boolean;
+  enableExpansion?: boolean;
+}
+
+/**
+ * Portal - Renders view through to destination portal with screen-space UVs
+ * Supports seamless traversal with momentum preservation
+ */
+export class Portal {
+  mesh: THREE.Mesh;
+  border: THREE.Mesh;
+  material: THREE.ShaderMaterial;
+  camera: THREE.PerspectiveCamera;
+  renderTarget: THREE.WebGLRenderTarget;
+  destination: Portal | null = null;
+  color: number;
+  levelId: number;
+
+  // Physics
+  private borderBody: RAPIER.RigidBody | null = null;
+
+  // Effects
+  private sparksEnabled = false;
+  private expansionEnabled = false;
+  private sparkSystem: THREE.Points | null = null;
+  private sparkData: {
+    positions: Float32Array;
+    velocities: Float32Array;
+    lifetimes: Float32Array;
+    ages: Float32Array;
+    sizes: Float32Array;
+    // For ring particles: track angle and radius for spinning
+    angles: Float32Array;
+    radii: Float32Array;
+    isRingParticle: Uint8Array;
+    spinSpeeds: Float32Array;
+  } | null = null;
+  private sparkSpawnAccum = 0;
+  private currentScale = 1;
+  private targetScale = 1;
+  private scene: THREE.Scene;
+  private basePosition: THREE.Vector3;
+
+  constructor(
+    scene: THREE.Scene,
+    position: THREE.Vector3,
+    rotation: THREE.Euler,
+    color: number,
+    levelId: number,
+    options?: PortalOptions
+  ) {
+    this.color = color;
+    this.levelId = levelId;
+    this.scene = scene;
+    this.basePosition = position.clone();
+
+    // Create render target
+    this.renderTarget = new THREE.WebGLRenderTarget(PORTAL_RES, PORTAL_RES, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: THREE.UnsignedByteType,
+    });
+    this.renderTarget.texture.colorSpace = THREE.SRGBColorSpace;
+
+    // Screen-space shader material
+    this.material = new THREE.ShaderMaterial({
+      uniforms: {
+        portalTexture: { value: this.renderTarget.texture },
+      },
+      vertexShader: portalVertexShader,
+      fragmentShader: portalFragmentShader,
+      side: THREE.DoubleSide,
+    });
+
+    // Portal surface (passable - no collision)
+    const geo = new THREE.CircleGeometry(PORTAL_RADIUS, 64);
+    this.mesh = new THREE.Mesh(geo, this.material);
+    this.mesh.position.copy(position);
+    this.mesh.rotation.copy(rotation);
+    scene.add(this.mesh);
+
+    // Portal border (visual) - gradient transparency, fades at outer edge
+    const borderGeo = new THREE.TorusGeometry(PORTAL_RADIUS, BORDER_THICKNESS, 16, 100);
+    const borderMat = new THREE.ShaderMaterial({
+      uniforms: {
+        color: { value: new THREE.Color(color) },
+        portalRadius: { value: PORTAL_RADIUS },
+        thickness: { value: BORDER_THICKNESS },
+      },
+      vertexShader: `
+        varying vec3 vLocalPos;
+        void main() {
+          vLocalPos = position;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 color;
+        uniform float portalRadius;
+        uniform float thickness;
+        varying vec3 vLocalPos;
+        void main() {
+          // Distance from center in local XY plane
+          float dist = length(vLocalPos.xy);
+          
+          // Normalize: 0 at inner edge, 1 at outer edge
+          float innerEdge = portalRadius - thickness;
+          float outerEdge = portalRadius + thickness;
+          float t = (dist - innerEdge) / (outerEdge - innerEdge);
+          t = clamp(t, 0.0, 1.0);
+          
+          // Fade out toward outer edge
+          float alpha = 0.8 * (1.0 - t * t);
+          
+          gl_FragColor = vec4(color, alpha);
+        }
+      `,
+      transparent: true,
+      side: THREE.DoubleSide,
+    });
+    this.border = new THREE.Mesh(borderGeo, borderMat);
+    this.border.position.copy(position);
+    this.border.rotation.copy(rotation);
+    // TEMP: don't add border to scene to see particles only
+    // scene.add(this.border);
+
+    // Camera for rendering portal view
+    this.camera = new THREE.PerspectiveCamera(75, 1, 0.1, 1000);
+
+    // Initialize optional effects
+    if (options?.enableLightning) {
+      this.enableSparks();
+    }
+    if (options?.enableExpansion) {
+      this.enableExpansion();
+    }
+  }
+
+  /**
+   * Enable spark particle effect around portal ring
+   */
+  enableSparks(): void {
+    if (this.sparksEnabled) return;
+    this.sparksEnabled = true;
+
+    // Initialize particle data arrays
+    this.sparkData = {
+      positions: new Float32Array(SPARK_COUNT * 3),
+      velocities: new Float32Array(SPARK_COUNT * 3),
+      lifetimes: new Float32Array(SPARK_COUNT),
+      ages: new Float32Array(SPARK_COUNT),
+      sizes: new Float32Array(SPARK_COUNT),
+      angles: new Float32Array(SPARK_COUNT),
+      radii: new Float32Array(SPARK_COUNT),
+      isRingParticle: new Uint8Array(SPARK_COUNT),
+      spinSpeeds: new Float32Array(SPARK_COUNT),
+    };
+
+    // Initialize all particles as "dead" (age >= lifetime)
+    for (let i = 0; i < SPARK_COUNT; i++) {
+      this.sparkData.ages[i] = 999;
+      this.sparkData.lifetimes[i] = 1;
+    }
+
+    // Create geometry
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(this.sparkData.positions, 3));
+    geometry.setAttribute('size', new THREE.BufferAttribute(this.sparkData.sizes, 1));
+
+    // Create shader material for point sprites with intense glow
+    const material = new THREE.ShaderMaterial({
+      uniforms: {
+        color: { value: new THREE.Color(this.color) },
+      },
+      vertexShader: `
+        attribute float size;
+        varying float vAlpha;
+        void main() {
+          vAlpha = size / ${SPARK_SIZE_START.toFixed(2)};
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = size * (400.0 / -mvPosition.z);
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 color;
+        varying float vAlpha;
+        void main() {
+          float dist = length(gl_PointCoord - vec2(0.5));
+          if (dist > 0.5) discard;
+          
+          // Intense glow with hot core
+          float glow = 1.0 - dist * 2.0;
+          glow = max(0.0, glow);
+          glow = pow(glow, 0.8);  // Less steep falloff = bigger glow
+          
+          // Bright hot core (white/yellow) that fades to the portal color
+          vec3 coreColor = vec3(1.0, 1.0, 0.9);
+          float coreMix = pow(glow, 2.0);
+          vec3 finalColor = mix(color, coreColor, coreMix);
+          
+          // Boost overall brightness
+          float alpha = glow * vAlpha * 1.5;
+          
+          gl_FragColor = vec4(finalColor * (0.8 + glow * 0.5), alpha);
+        }
+      `,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    this.sparkSystem = new THREE.Points(geometry, material);
+    this.sparkSystem.frustumCulled = false;
+    this.scene.add(this.sparkSystem);
+  }
+
+  /**
+   * Disable spark effect
+   */
+  disableSparks(): void {
+    if (!this.sparksEnabled) return;
+    this.sparksEnabled = false;
+
+    if (this.sparkSystem) {
+      this.scene.remove(this.sparkSystem);
+      this.sparkSystem.geometry.dispose();
+      (this.sparkSystem.material as THREE.Material).dispose();
+      this.sparkSystem = null;
+    }
+    this.sparkData = null;
+  }
+  
+  // Legacy method names for compatibility
+  enableLightning(): void { this.enableSparks(); }
+  disableLightning(): void { this.disableSparks(); }
+
+  /**
+   * Enable expansion on approach effect
+   */
+  enableExpansion(): void {
+    if (this.expansionEnabled) return;
+    this.expansionEnabled = true;
+    this.currentScale = EXPANSION_MIN_SCALE;
+    this.targetScale = EXPANSION_MIN_SCALE;
+    this.applyScale(this.currentScale);
+  }
+
+  /**
+   * Disable expansion effect
+   */
+  disableExpansion(): void {
+    if (!this.expansionEnabled) return;
+    this.expansionEnabled = false;
+    this.currentScale = 1;
+    this.targetScale = 1;
+    this.applyScale(1);
+  }
+
+  private spawnSpark(index: number): void {
+    if (!this.sparkData) return;
+
+    // All particles are ring particles now
+    this.sparkData.isRingParticle[index] = 1;
+
+    // Random starting angle on the ring
+    const angle = Math.random() * Math.PI * 2;
+    this.sparkData.angles[index] = angle;
+
+    // Ring particle - emanates outward from ring while spinning clockwise
+    // Start at scaled ring radius, but with a minimum so sparks are visible from far away
+    const effectiveRingRadius = Math.max(PORTAL_RADIUS * this.currentScale, SPARK_RING_MIN);
+    this.sparkData.radii[index] = effectiveRingRadius;
+    this.sparkData.spinSpeeds[index] = -RING_SPIN_SPEED * (0.7 + Math.random() * 0.6); // Negative = clockwise
+    this.sparkData.lifetimes[index] = RING_LIFETIME_MIN + Math.random() * (RING_LIFETIME_MAX - RING_LIFETIME_MIN);
+    
+    // Outward radial speed (constant, not scaled with portal)
+    const outwardSpeed = RING_SPEED_MIN + Math.random() * (RING_SPEED_MAX - RING_SPEED_MIN);
+    const i3 = index * 3;
+    this.sparkData.velocities[i3] = outwardSpeed;  // Radial outward speed
+    this.sparkData.velocities[i3 + 1] = 0;
+    this.sparkData.velocities[i3 + 2] = (Math.random() - 0.5) * 0.5; // Small Z wobble (constant)
+
+    // Set initial position (will be updated in updateSparks)
+    this.sparkData.ages[index] = 0;
+    this.sparkData.sizes[index] = SPARK_SIZE_START; // Full size always
+  }
+
+  private updateSparks(dt: number): void {
+    if (!this.sparkData || !this.sparkSystem) return;
+
+    const positions = this.sparkData.positions;
+    const velocities = this.sparkData.velocities;
+    const lifetimes = this.sparkData.lifetimes;
+    const ages = this.sparkData.ages;
+    const sizes = this.sparkData.sizes;
+    const angles = this.sparkData.angles;
+    const radii = this.sparkData.radii;
+    const spinSpeeds = this.sparkData.spinSpeeds;
+
+    // Spawn new particles
+    this.sparkSpawnAccum += SPARK_SPAWN_RATE * dt;
+    let deadIndex = 0;
+    
+    while (this.sparkSpawnAccum >= 1) {
+      // Find a dead particle to respawn
+      for (let i = deadIndex; i < SPARK_COUNT; i++) {
+        if (ages[i] >= lifetimes[i]) {
+          this.spawnSpark(i);
+          deadIndex = i + 1;
+          break;
+        }
+      }
+      this.sparkSpawnAccum -= 1;
+    }
+
+    // Portal transform
+    const portalPos = this.mesh.position;
+    const portalQuat = this.mesh.quaternion;
+    
+    // Effective spark ring radius (has minimum so sparks visible from far away)
+    const effectiveSparkRadius = Math.max(PORTAL_RADIUS * this.currentScale, SPARK_RING_MIN);
+    
+    // Track if portal is growing (to push particles outward)
+    const minAllowedRadius = effectiveSparkRadius * 0.95;
+
+    // Update all particles (all are ring particles now)
+    for (let i = 0; i < SPARK_COUNT; i++) {
+      if (ages[i] < lifetimes[i]) {
+        ages[i] += dt;
+        const i3 = i * 3;
+        const lifeRatio = ages[i] / lifetimes[i];
+
+        // Ring particle - emanate outward while spinning
+        angles[i] += spinSpeeds[i] * dt;
+        
+        // Move outward from ring (velocities[i3] stores radial speed)
+        radii[i] += velocities[i3] * dt;
+        
+        // Kill particles that are too close to center (only when portal is large enough)
+        // Use 1.2 threshold (60% of full ring radius of 2)
+        if (this.currentScale >= 0.5 && radii[i] < 1.2) {
+          ages[i] = lifetimes[i]; // Mark as dead
+          sizes[i] = 0;
+          continue;
+        }
+        
+        // If particle is inside the ring (portal expanded), push it outward
+        // This keeps particles visible during growth animation
+        if (radii[i] < minAllowedRadius) {
+          // Spread particles out from ring edge with varying distances
+          radii[i] = minAllowedRadius + Math.random() * 0.4 * this.currentScale;
+          // Randomize age so they don't all fade together (0-40% of lifetime)
+          ages[i] = Math.random() * 0.4 * lifetimes[i];
+          // Update velocity to match new scale
+          velocities[i * 3] = (RING_SPEED_MIN + Math.random() * (RING_SPEED_MAX - RING_SPEED_MIN)) * this.currentScale;
+        }
+        
+        // Calculate position in local space
+        const localX = Math.cos(angles[i]) * radii[i];
+        const localY = Math.sin(angles[i]) * radii[i];
+        const localZ = 0.03 + velocities[i3 + 2] * ages[i]; // Small offset to prevent z-fighting + Z drift
+        
+        // Transform to world space
+        const localPos = new THREE.Vector3(localX, localY, localZ);
+        localPos.applyQuaternion(portalQuat);
+        localPos.add(portalPos);
+        
+        positions[i3] = localPos.x;
+        positions[i3 + 1] = localPos.y;
+        positions[i3 + 2] = localPos.z;
+        
+        // Size: fade out as they move away (scale with portal)
+        const fadeOut = 1 - lifeRatio;
+        sizes[i] = SPARK_SIZE_START * fadeOut * fadeOut; // Full size, only fade with age
+      } else {
+        // Dead particle - hide it
+        sizes[i] = 0;
+      }
+    }
+
+    // Mark attributes for update
+    (this.sparkSystem.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (this.sparkSystem.geometry.attributes.size as THREE.BufferAttribute).needsUpdate = true;
+  }
+
+  private applyScale(scale: number): void {
+    this.mesh.scale.setScalar(scale);
+    this.border.scale.setScalar(scale);
+  }
+
+  /**
+   * Update portal effects (call each frame)
+   */
+  update(dt: number, playerPosition?: THREE.Vector3): void {
+    // Update spark particles
+    if (this.sparksEnabled) {
+      this.updateSparks(dt);
+    }
+
+    // Update expansion based on player distance
+    if (this.expansionEnabled && playerPosition) {
+      const distance = playerPosition.distanceTo(this.basePosition);
+      
+      // Calculate target scale based on distance
+      if (distance < EXPANSION_DISTANCE) {
+        // Smooth curve from min to 1 as player approaches
+        const t = 1 - (distance / EXPANSION_DISTANCE);
+        this.targetScale = EXPANSION_MIN_SCALE + (1 - EXPANSION_MIN_SCALE) * this.easeOutElastic(t);
+      } else {
+        this.targetScale = EXPANSION_MIN_SCALE;
+      }
+      
+      // Smoothly interpolate current scale toward target
+      const lerpSpeed = 8;
+      this.currentScale += (this.targetScale - this.currentScale) * Math.min(1, lerpSpeed * dt);
+      this.applyScale(this.currentScale);
+    }
+  }
+
+  private easeOutElastic(x: number): number {
+    const c4 = (2 * Math.PI) / 3;
+    return x === 0
+      ? 0
+      : x === 1
+        ? 1
+        : Math.pow(2, -10 * x) * Math.sin((x * 10 - 0.75) * c4) + 1;
+  }
+
+  /**
+   * Create physics collision for portal border ring
+   * Uses spheres around the ring perimeter to approximate a torus
+   */
+  createCollider(world: RAPIER.World): void {
+    // Create a fixed rigid body for the portal border
+    const quat = new THREE.Quaternion();
+    this.mesh.getWorldQuaternion(quat);
+
+    const bodyDesc = RAPIER.RigidBodyDesc.fixed()
+      .setTranslation(this.mesh.position.x, this.mesh.position.y, this.mesh.position.z)
+      .setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w });
+
+    this.borderBody = world.createRigidBody(bodyDesc);
+
+    // Create spheres around the ring to approximate a torus
+    const numSpheres = 24;
+    for (let i = 0; i < numSpheres; i++) {
+      const angle = (i / numSpheres) * Math.PI * 2;
+
+      // Position on the ring (in portal's local XY plane)
+      const x = Math.cos(angle) * PORTAL_RADIUS;
+      const y = Math.sin(angle) * PORTAL_RADIUS;
+
+      const colliderDesc = RAPIER.ColliderDesc.ball(BORDER_THICKNESS)
+        .setTranslation(x, y, 0);
+
+      world.createCollider(colliderDesc, this.borderBody);
+    }
+  }
+
+  /**
+   * Link this portal to its destination
+   */
+  linkTo(destination: Portal): void {
+    this.destination = destination;
+  }
+
+  /**
+   * Get the portal's forward normal vector
+   */
+  getNormal(): THREE.Vector3 {
+    return new THREE.Vector3(0, 0, 1).applyQuaternion(this.mesh.quaternion);
+  }
+
+  /**
+   * Get the spark system (for hiding during portal renders)
+   */
+  getSparkSystem(): THREE.Points | null {
+    return this.sparkSystem;
+  }
+
+  /**
+   * Check if a position crossed from front to back of portal plane
+   * Returns crossing info if crossed, null otherwise
+   * 
+   * Uses a threshold slightly in front of the portal (matching the camera's
+   * near clip plane) to teleport before the camera visually crosses the portal.
+   * This prevents the brief frame where you see "through" the portal.
+   */
+  checkCrossing(
+    prevPos: THREE.Vector3,
+    currPos: THREE.Vector3,
+    nearClipOffset: number = 0.1
+  ): { crossPoint: THREE.Vector3; t: number } | null {
+    if (!this.destination) return null;
+
+    const normal = this.getNormal();
+    const portalPos = this.mesh.position;
+
+    const prevDist = prevPos.clone().sub(portalPos).dot(normal);
+    const currDist = currPos.clone().sub(portalPos).dot(normal);
+
+    // Teleport when camera approaches within near clip distance of portal
+    // This ensures we teleport BEFORE the camera's near plane crosses the portal
+    if (!(prevDist > nearClipOffset && currDist <= nearClipOffset)) return null;
+
+    // Compute crossing point at the actual portal plane (not the threshold)
+    // This ensures proper position transformation
+    const t = prevDist / (prevDist - currDist);
+    const crossPoint = prevPos.clone().lerp(currPos, t);
+
+    // Project crossing point onto the portal plane for accurate lateral check
+    const toPortal = crossPoint.clone().sub(portalPos);
+    const lateralOffset = toPortal.clone().sub(normal.clone().multiplyScalar(toPortal.dot(normal)));
+    const lateralDist = lateralOffset.length();
+
+    if (lateralDist > PORTAL_RADIUS - 0.1) return null; // Small margin for border
+
+    return { crossPoint, t };
+  }
+
+  /**
+   * Transform a position from entry portal space to exit portal space
+   */
+  transformPosition(pos: THREE.Vector3): THREE.Vector3 {
+    if (!this.destination) return pos.clone();
+
+    const srcPos = this.mesh.position;
+    const srcQuat = new THREE.Quaternion();
+    this.mesh.getWorldQuaternion(srcQuat);
+    const srcQuatInv = srcQuat.clone().invert();
+
+    const dstPos = this.destination.mesh.position;
+    const dstQuat = new THREE.Quaternion();
+    this.destination.mesh.getWorldQuaternion(dstQuat);
+
+    // Transform to local space
+    const relPos = pos.clone().sub(srcPos).applyQuaternion(srcQuatInv);
+
+    // Mirror through portal (180° flip around Y axis in portal space)
+    relPos.x = -relPos.x;
+    relPos.z = -relPos.z;
+
+    // Transform to destination space
+    return relPos.applyQuaternion(dstQuat).add(dstPos);
+  }
+
+  /**
+   * Transform a direction/velocity vector through the portal
+   */
+  transformDirection(dir: THREE.Vector3): THREE.Vector3 {
+    if (!this.destination) return dir.clone();
+
+    const srcQuat = new THREE.Quaternion();
+    this.mesh.getWorldQuaternion(srcQuat);
+    const srcQuatInv = srcQuat.clone().invert();
+
+    const dstQuat = new THREE.Quaternion();
+    this.destination.mesh.getWorldQuaternion(dstQuat);
+
+    // Transform to local space
+    const relDir = dir.clone().applyQuaternion(srcQuatInv);
+
+    // Mirror through portal
+    relDir.x = -relDir.x;
+    relDir.z = -relDir.z;
+
+    // Transform to destination space
+    return relDir.applyQuaternion(dstQuat);
+  }
+
+  /**
+   * Transform a quaternion rotation through the portal
+   * Uses same math as PortalRenderer - preserves orientation relative to portals
+   */
+  transformRotation(quat: THREE.Quaternion): THREE.Quaternion {
+    if (!this.destination) return quat.clone();
+
+    const srcQuat = new THREE.Quaternion();
+    this.mesh.getWorldQuaternion(srcQuat);
+    const srcQuatInv = srcQuat.clone().invert();
+
+    const dstQuat = new THREE.Quaternion();
+    this.destination.mesh.getWorldQuaternion(dstQuat);
+
+    // Get rotation relative to source portal
+    const relQuat = srcQuatInv.clone().multiply(quat);
+
+    // Apply 180° flip around local Y axis (portal's up)
+    // This is because you enter one side and exit the other
+    const flipQuat = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0, 1, 0),
+      Math.PI
+    );
+    const exitRelQuat = flipQuat.clone().multiply(relQuat);
+
+    // Transform to destination portal's space
+    return dstQuat.clone().multiply(exitRelQuat);
+  }
+
+  /**
+   * Compute full exit transform (position, rotation, velocity)
+   */
+  computeExitTransform(
+    entryPos: THREE.Vector3,
+    entryQuat: THREE.Quaternion,
+    entryVelocity?: THREE.Vector3
+  ): {
+    position: THREE.Vector3;
+    quaternion: THREE.Quaternion;
+    velocity: THREE.Vector3;
+  } {
+    const position = this.transformPosition(entryPos);
+    const quaternion = this.transformRotation(entryQuat);
+    const velocity = entryVelocity
+      ? this.transformDirection(entryVelocity)
+      : new THREE.Vector3();
+
+    return { position, quaternion, velocity };
+  }
+
+  /**
+   * Remove portal from scene and physics world
+   */
+  dispose(scene: THREE.Scene, world?: RAPIER.World): void {
+    scene.remove(this.mesh);
+    scene.remove(this.border);
+
+    // Clean up lightning
+    this.disableLightning();
+
+    if (this.borderBody && world) {
+      world.removeRigidBody(this.borderBody);
+    }
+
+    this.renderTarget.dispose();
+    this.material.dispose();
+    this.mesh.geometry.dispose();
+    this.border.geometry.dispose();
+    (this.border.material as THREE.Material).dispose();
+  }
+
+  /**
+   * Check if expansion effect is active (for crossing detection)
+   */
+  isFullyExpanded(): boolean {
+    return !this.expansionEnabled || this.currentScale > 0.9;
+  }
+}
