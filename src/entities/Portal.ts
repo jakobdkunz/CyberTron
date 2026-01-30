@@ -109,6 +109,7 @@ export class Portal {
     this.mesh = new THREE.Mesh(geo, this.material);
     this.mesh.position.copy(position);
     this.mesh.rotation.copy(rotation);
+    this.mesh.userData.isPortal = true; // Mark for grapple raycast to skip
     scene.add(this.mesh);
 
     // Portal border (visual) - gradient transparency, fades at outer edge
@@ -153,6 +154,7 @@ export class Portal {
     this.border = new THREE.Mesh(borderGeo, borderMat);
     this.border.position.copy(position);
     this.border.rotation.copy(rotation);
+    this.border.userData.isPortal = true; // Mark for grapple raycast to skip
     scene.add(this.border);
 
     // Camera for rendering portal view

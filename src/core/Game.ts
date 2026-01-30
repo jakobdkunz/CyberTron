@@ -5,6 +5,7 @@ import { LevelManager } from './LevelManager';
 import { Player } from '../entities/Player';
 import { Portal } from '../entities/Portal';
 import { PortalRenderer } from '../rendering/PortalRenderer';
+import { GrappleSystem } from '../systems/GrappleSystem';
 import { GRAVITY, PLAYER_HEIGHT } from '../types';
 
 /**
@@ -20,9 +21,19 @@ export class Game {
   player: Player;
   levelManager: LevelManager;
   portalRenderer: PortalRenderer;
+  grappleSystem: GrappleSystem;
   
   private hud: HTMLElement;
+  private doubleJumpIndicator: HTMLElement;
+  private grappleIndicator: HTMLElement;
+  private slowdownOverlay: HTMLElement;
   private running = false;
+  private wasLeftMouseDown = false; // Track previous frame state for grapple
+  
+  // Slowdown mechanic
+  private isSlowdown = false;
+  private readonly SLOWDOWN_FACTOR = 0.3; // Game runs at 30% speed
+  private readonly SLOWDOWN_RANGE_MULTIPLIER = 1.5; // 50% extended grapple range
 
   constructor() {
     // These will be initialized in init()
@@ -34,7 +45,11 @@ export class Game {
     this.player = null!;
     this.levelManager = null!;
     this.portalRenderer = null!;
+    this.grappleSystem = null!;
     this.hud = null!;
+    this.doubleJumpIndicator = null!;
+    this.grappleIndicator = null!;
+    this.slowdownOverlay = null!;
   }
 
   async init(): Promise<void> {
@@ -62,8 +77,11 @@ export class Game {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     document.getElementById('app')?.appendChild(this.renderer.domElement);
 
-    // Get HUD element
+    // Get HUD elements
     this.hud = document.getElementById('hud')!;
+    this.doubleJumpIndicator = document.getElementById('double-jump-indicator')!;
+    this.grappleIndicator = document.getElementById('grapple-indicator')!;
+    this.slowdownOverlay = document.getElementById('slowdown-overlay')!;
 
     // Setup input
     this.input = new InputManager();
@@ -78,6 +96,9 @@ export class Game {
 
     // Create portal renderer
     this.portalRenderer = new PortalRenderer(this.renderer, this.camera);
+
+    // Create grapple system
+    this.grappleSystem = new GrappleSystem(this.scene);
 
     // Create level manager and load initial level + adjacent
     this.levelManager = new LevelManager(this.scene, this.world);
@@ -113,9 +134,53 @@ export class Game {
     if (!this.running) return;
     requestAnimationFrame(this.animate);
 
-    const dt = 1 / 60;
+    // Handle slowdown (Shift key)
+    this.isSlowdown = this.input.isKeyDown('ShiftLeft') || this.input.isKeyDown('ShiftRight');
+    if (this.isSlowdown) {
+      this.slowdownOverlay.classList.add('active');
+      this.input.setSensitivityMultiplier(0.4); // Lower mouse sensitivity during slowdown
+    } else {
+      this.slowdownOverlay.classList.remove('active');
+      this.input.setSensitivityMultiplier(1.0);
+    }
+
+    // Apply slowdown factor to delta time
+    const baseDt = 1 / 60;
+    const dt = this.isSlowdown ? baseDt * this.SLOWDOWN_FACTOR : baseDt;
+    
     this.world.step();
-    this.player.update(dt);
+
+    // Handle grapple input
+    this.handleGrapple();
+
+    // Check if grappling for physics mode
+    const isGrappling = this.grappleSystem.isActive();
+    const timeScale = this.isSlowdown ? this.SLOWDOWN_FACTOR : 1.0;
+
+    if (isGrappling) {
+      // GRAPPLING: Use pendulum physics
+      const anchorPoint = this.grappleSystem.getAnchorPoint();
+      const ropeLength = this.grappleSystem.getRopeLength();
+      
+      // Reel in the rope at a constant rate (also slowed)
+      if (!this.isSlowdown || Math.random() < this.SLOWDOWN_FACTOR) {
+        this.grappleSystem.reelIn();
+      }
+      
+      // Update swing physics (handles gravity, input, movement)
+      this.player.updateSwinging(dt, anchorPoint, ropeLength);
+      
+      // Apply rope constraint if rope is taut
+      if (anchorPoint) {
+        this.player.applyRopeConstraint(anchorPoint, ropeLength);
+      }
+    } else {
+      // NORMAL: Use character controller physics
+      this.player.update(dt, timeScale);
+    }
+
+    // Update grapple visuals
+    this.grappleSystem.update(this.player.position, this.camera);
 
     // Update portal effects (lightning, expansion)
     const allPortals = this.levelManager.getAllPortals();
@@ -137,6 +202,38 @@ export class Game {
     // Update HUD
     this.updateHUD();
   };
+
+  private handleGrapple(): void {
+    const isLeftMouseDown = this.input.isLeftMouseDown();
+    const rangeMultiplier = this.isSlowdown ? this.SLOWDOWN_RANGE_MULTIPLIER : 1.0;
+    
+    // Fire grapple on left mouse press (not hold)
+    if (isLeftMouseDown && !this.wasLeftMouseDown && this.input.isLocked) {
+      if (!this.grappleSystem.isActive()) {
+        // Try to fire grapple (extended range during slowdown)
+        const portals = this.levelManager.getAllPortals();
+        const didFire = this.grappleSystem.fire(this.camera, portals, rangeMultiplier);
+        
+        if (didFire) {
+          // Start swing physics - transfers current velocity to swing system
+          this.player.startSwinging();
+          // Reset double jump when grapple connects
+          this.player.resetDoubleJump();
+        }
+      }
+    }
+    
+    // Release grapple when left mouse released
+    if (!isLeftMouseDown && this.wasLeftMouseDown) {
+      if (this.grappleSystem.isActive()) {
+        // Stop swing physics - transfers swing velocity back to normal movement
+        this.player.stopSwinging();
+      }
+      this.grappleSystem.release();
+    }
+    
+    this.wasLeftMouseDown = isLeftMouseDown;
+  }
 
   private checkPortalCrossings(): void {
     // Check all loaded portals, not just current level (player might be near cross-level portal)
@@ -161,6 +258,11 @@ export class Game {
 
         // Teleport player with momentum
         this.player.teleportThroughPortal(position, quaternion, newVelocity);
+
+        // Update grapple if active
+        if (this.grappleSystem.isActive()) {
+          this.grappleSystem.onPlayerTeleport(portal);
+        }
 
         // Update current level if portal leads to different level
         if (portal.destination && portal.destination.levelId !== this.player.currentLevelId) {
@@ -188,14 +290,34 @@ export class Game {
       return val.toFixed(decimals);
     };
 
+    const grappleStatus = this.grappleSystem.isActive() 
+      ? `GRAPPLING (${this.grappleSystem.getDistanceToTarget(this.player.position).toFixed(1)}m)`
+      : 'Ready';
+
     this.hud.innerHTML = `
-      WASD: Move | Mouse: Look | Space: Jump | Click to lock<br>
+      WASD: Move | Mouse: Look | Space: Jump | LMB: Grapple | Shift: Slowdown | Click to lock<br>
       <br>
       Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)})<br>
       Velocity: (${fmt(vel.x, 2)}, ${fmt(vel.y, 2)}, ${fmt(vel.z, 2)}) | Speed: ${speed}<br>
-      Current Level: ${this.player.currentLevelId}<br>
+      Current Level: ${this.player.currentLevelId} | Grapple: ${grappleStatus}<br>
       Loaded Levels: [${loadedLevels}]
     `;
+    
+    // Update double jump indicator
+    if (this.player.canDoubleJump) {
+      this.doubleJumpIndicator.classList.remove('empty');
+    } else {
+      this.doubleJumpIndicator.classList.add('empty');
+    }
+    
+    // Update grapple range indicator (uses extended range during slowdown)
+    const rangeMultiplier = this.isSlowdown ? this.SLOWDOWN_RANGE_MULTIPLIER : 1.0;
+    const allPortals = this.levelManager.getAllPortals();
+    if (this.grappleSystem.hasTargetInRange(this.camera, allPortals, rangeMultiplier)) {
+      this.grappleIndicator.classList.add('in-range');
+    } else {
+      this.grappleIndicator.classList.remove('in-range');
+    }
   }
 
   /**

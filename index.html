@@ -36,12 +36,72 @@
         transform: translate(-50%, -50%);
         pointer-events: none;
       }
+      #grapple-indicator {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: 20px;
+        height: 20px;
+        border: 2px solid #4488ff;
+        border-radius: 50%;
+        transform: translate(-50%, -50%);
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity 0.1s ease;
+      }
+      #grapple-indicator.in-range {
+        opacity: 1;
+      }
+      #slowdown-overlay {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        background: radial-gradient(ellipse at center, rgba(100, 160, 220, 0.1) 0%, rgba(60, 120, 180, 0.18) 100%);
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity 0.2s ease;
+      }
+      #slowdown-overlay.active {
+        opacity: 1;
+      }
+      #double-jump-indicator {
+        position: absolute;
+        top: calc(50% + 12px);
+        left: 50%;
+        transform: translateX(-50%);
+        pointer-events: none;
+      }
+      #double-jump-indicator svg {
+        width: 20px;
+        height: 10px;
+      }
+      #double-jump-indicator .arc {
+        fill: none;
+        stroke: #00ff00;
+        stroke-width: 2.5;
+        stroke-linecap: round;
+        transition: opacity 0.15s ease;
+      }
+      #double-jump-indicator.empty .arc {
+        opacity: 0.25;
+      }
     </style>
   </head>
   <body>
     <div id="app"></div>
+    <div id="slowdown-overlay"></div>
     <div id="hud"></div>
     <div id="crosshair"></div>
+    <div id="grapple-indicator"></div>
+    <!-- Double jump indicator - arc that hugs the reticle -->
+    <div id="double-jump-indicator">
+      <svg viewBox="0 0 20 12">
+        <!-- Circular arc, opening upward to hug reticle -->
+        <path class="arc" d="M2,3 A12,12 0 0,0 18,3" />
+      </svg>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

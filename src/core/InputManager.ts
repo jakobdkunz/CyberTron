@@ -4,7 +4,9 @@
 export class InputManager {
   private keys: Record<string, boolean> = {};
   private mouse = { x: 0, y: 0 };
+  private mouseButtons: Record<number, boolean> = {};
   private _isLocked = false;
+  private _sensitivityMultiplier = 1.0;
 
   get isLocked(): boolean {
     return this._isLocked;
@@ -13,13 +15,29 @@ export class InputManager {
   get rotation(): { x: number; y: number } {
     return { x: this.mouse.x, y: this.mouse.y };
   }
+  
+  setSensitivityMultiplier(multiplier: number): void {
+    this._sensitivityMultiplier = multiplier;
+  }
 
   isKeyDown(code: string): boolean {
     return this.keys[code] ?? false;
   }
 
-  setup(canvas: HTMLCanvasElement): void {
+  isMouseButtonDown(button: number): boolean {
+    return this.mouseButtons[button] ?? false;
+  }
 
+  // Convenience methods
+  isLeftMouseDown(): boolean {
+    return this.isMouseButtonDown(0);
+  }
+
+  isRightMouseDown(): boolean {
+    return this.isMouseButtonDown(2);
+  }
+
+  setup(canvas: HTMLCanvasElement): void {
     window.addEventListener('keydown', (e) => {
       this.keys[e.code] = true;
     });
@@ -30,10 +48,24 @@ export class InputManager {
 
     window.addEventListener('mousemove', (e) => {
       if (this._isLocked) {
-        this.mouse.x -= e.movementX * 0.002;
-        this.mouse.y -= e.movementY * 0.002;
+        const sensitivity = 0.002 * this._sensitivityMultiplier;
+        this.mouse.x -= e.movementX * sensitivity;
+        this.mouse.y -= e.movementY * sensitivity;
         this.mouse.y = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, this.mouse.y));
       }
+    });
+
+    window.addEventListener('mousedown', (e) => {
+      this.mouseButtons[e.button] = true;
+    });
+
+    window.addEventListener('mouseup', (e) => {
+      this.mouseButtons[e.button] = false;
+    });
+
+    // Prevent context menu on right-click
+    canvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
     });
 
     canvas.addEventListener('click', () => {
