@@ -198,5 +198,50 @@ export class Level1 extends LevelChunk {
       new THREE.Vector3(3, 1, 0.1),
       0xff8800
     );
+
+    // === Tron Grid Arena Portal (right back gateway) - Cyan ===
+    
+    // Right back gateway structure (Tron style)
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(12, 2.5, -35),
+      new THREE.Vector3(0.5, 5, 0.5),
+      0x00d4ff
+    );
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(17, 2.5, -35),
+      new THREE.Vector3(0.5, 5, 0.5),
+      0x00d4ff
+    );
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(14.5, 5.5, -35),
+      new THREE.Vector3(6, 0.5, 0.5),
+      0x00d4ff
+    );
+
+    // Tron Grid Arena portal (cyan) - leads to Level 7
+    this.addPortal(
+      scene, world,
+      new THREE.Vector3(14.5, 2, -35),
+      new THREE.Euler(0, 0, 0),
+      0x00d4ff,
+      { destinationLevelId: 7 }
+    );
+
+    // Sign: "GRID ARENA"
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(20, 1.5, -35),
+      new THREE.Vector3(0.2, 3, 0.2),
+      0x0a1a2a
+    );
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(20, 2.5, -35),
+      new THREE.Vector3(3, 1, 0.1),
+      0x00d4ff
+    );
   }
 }

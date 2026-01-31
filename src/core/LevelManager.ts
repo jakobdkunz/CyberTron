@@ -6,6 +6,7 @@ import { Level2 } from '../levels/Level2';
 import { Level3 } from '../levels/Level3';
 import { Level4 } from '../levels/Level4';
 import { Level5 } from '../levels/Level5';
+import { Level7 } from '../levels/Level7';
 import { Level10 } from '../levels/Level10';
 import { Portal } from '../entities/Portal';
 
@@ -34,6 +35,8 @@ export class LevelManager {
     this.registerLevel(new Level4());
     // Portal stress test (Level 5)
     this.registerLevel(new Level5());
+    // Tron Grid Arena (Level 7)
+    this.registerLevel(new Level7());
     // Main campaign (Levels 10+)
     this.registerLevel(new Level10());
   }
