@@ -80,6 +80,30 @@ export abstract class LevelChunk {
   }
 
   /**
+   * Set visibility of all objects in this level (for GPU culling optimization)
+   * This hides/shows geometry but not portals (portals handled separately)
+   */
+  setObjectsVisible(visible: boolean): void {
+    for (const obj of this.objects) {
+      obj.visible = visible;
+    }
+  }
+
+  /**
+   * Set visibility of all portals in this level
+   * Note: border.visible is NOT changed here - it's managed by PortalRenderer
+   * (borders are only shown when viewing through other portals)
+   */
+  setPortalsVisible(visible: boolean): void {
+    for (const portal of this.portals) {
+      portal.mesh.visible = visible;
+      // Don't touch border.visible - managed by PortalRenderer
+      const sparkSystem = portal.getSparkSystem();
+      if (sparkSystem) sparkSystem.visible = visible;
+    }
+  }
+
+  /**
    * Check if level is currently loaded
    */
   get loaded(): boolean {

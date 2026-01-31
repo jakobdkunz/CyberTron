@@ -80,7 +80,8 @@ export class GrappleSystem {
       camera.position.clone(),
       this.raycaster.ray.direction.clone(),
       portals,
-      maxDistance
+      maxDistance,
+      camera
     );
     
     if (this.target) {
@@ -170,7 +171,8 @@ export class GrappleSystem {
       camera.position.clone(),
       this.raycaster.ray.direction.clone(),
       portals,
-      maxDistance
+      maxDistance,
+      camera
     );
     
     return potentialTarget !== null;
@@ -302,6 +304,7 @@ export class GrappleSystem {
     direction: THREE.Vector3,
     portals: Portal[],
     maxDistance: number,
+    camera: THREE.PerspectiveCamera,
     depth: number = 0
   ): GrappleTarget | null {
     if (depth > GRAPPLE_MAX_PORTALS) {
@@ -309,6 +312,8 @@ export class GrappleSystem {
     }
     
     const ray = new THREE.Raycaster(origin, direction.normalize(), 0.1, maxDistance);
+    // Set camera for LineSegments2 raycasting (required when worldUnits is false)
+    ray.camera = camera;
     
     // Get all intersections with scene objects
     const intersections = ray.intersectObjects(this.scene.children, true);
@@ -360,6 +365,7 @@ export class GrappleSystem {
         exitDirection,
         portals,
         remainingDistance,
+        camera,
         depth + 1
       );
       

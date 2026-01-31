@@ -8,6 +8,7 @@ import { PortalRenderer } from '../rendering/PortalRenderer';
 import { GrappleSystem } from '../systems/GrappleSystem';
 import { Level5 } from '../levels/Level5';
 import { GRAVITY, PLAYER_HEIGHT } from '../types';
+import { ditherVertexShader, ditherFragmentShader } from '../rendering/shaders';
 
 /**
  * Game - Main game class owning single scene and physics world
@@ -52,6 +53,25 @@ export class Game {
   };
   private showPerfStats = false;
 
+  // Anti-aliasing toggle
+  private aaEnabled = true;
+
+  // Resolution scaling options
+  private readonly RESOLUTION_OPTIONS = [
+    { label: '0.5x', scale: 0.5 },
+    { label: '0.75x', scale: 0.75 },
+    { label: '1x', scale: 1.0 },
+    { label: '1.5x', scale: 1.5 },
+    { label: 'Native', scale: -1 }, // -1 means use devicePixelRatio
+  ];
+  private resolutionIndex = 2; // Default to 1x
+
+  // Post-processing for dithering (reduces color banding)
+  private mainRenderTarget: THREE.WebGLRenderTarget = null!;
+  private ditherScene: THREE.Scene = null!;
+  private ditherCamera: THREE.OrthographicCamera = null!;
+  private ditherMaterial: THREE.ShaderMaterial = null!;
+
   constructor() {
     // These will be initialized in init()
     this.scene = null!;
@@ -93,6 +113,9 @@ export class Game {
     this.renderer.shadowMap.enabled = true;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     document.getElementById('app')?.appendChild(this.renderer.domElement);
+
+    // Setup post-processing for dithering (reduces color banding on gradients)
+    this.setupDitherPass();
 
     // Get HUD elements
     this.hud = document.getElementById('hud')!;
@@ -142,10 +165,96 @@ export class Game {
     this.scene.add(sun);
   }
 
+  /**
+   * Setup post-processing pass for dithering
+   * Renders main scene to a texture, then draws it with dithering to screen
+   */
+  private setupDitherPass(): void {
+    // Create render target for main scene with 16-bit float precision
+    // This preserves gradient detail until dithering is applied at final output
+    this.mainRenderTarget = new THREE.WebGLRenderTarget(
+      window.innerWidth,
+      window.innerHeight,
+      {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        type: THREE.HalfFloatType, // 16-bit float - no banding in intermediate storage
+      }
+    );
+
+    // Create fullscreen quad scene for dither pass
+    this.ditherScene = new THREE.Scene();
+    this.ditherCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+    this.ditherMaterial = new THREE.ShaderMaterial({
+      vertexShader: ditherVertexShader,
+      fragmentShader: ditherFragmentShader,
+      uniforms: {
+        tDiffuse: { value: this.mainRenderTarget.texture },
+        resolution: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) },
+        aaEnabled: { value: this.aaEnabled },
+      },
+    });
+
+    const quad = new THREE.Mesh(
+      new THREE.PlaneGeometry(2, 2),
+      this.ditherMaterial
+    );
+    this.ditherScene.add(quad);
+  }
+
   private onResize(): void {
-    this.camera.aspect = window.innerWidth / window.innerHeight;
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    
+    this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.setSize(width, height);
+    
+    // Apply current resolution scale
+    this.applyResolutionScale();
+  }
+
+  /**
+   * Get the current pixel ratio based on resolution setting
+   */
+  private getCurrentPixelRatio(): number {
+    const option = this.RESOLUTION_OPTIONS[this.resolutionIndex];
+    return option.scale === -1 ? window.devicePixelRatio : option.scale;
+  }
+
+  /**
+   * Apply the current resolution scale to renderer and render targets
+   */
+  private applyResolutionScale(): void {
+    const pixelRatio = this.getCurrentPixelRatio();
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    
+    // Update renderer pixel ratio
+    this.renderer.setPixelRatio(pixelRatio);
+    
+    // Calculate actual render resolution
+    const renderWidth = Math.floor(width * pixelRatio);
+    const renderHeight = Math.floor(height * pixelRatio);
+    
+    // Update render target size
+    this.mainRenderTarget.setSize(renderWidth, renderHeight);
+    this.ditherMaterial.uniforms.resolution.value.set(renderWidth, renderHeight);
+    
+    // Update Level5's LineMaterial resolution (for Tron block edges)
+    const level5 = this.levelManager.getLevel<Level5>(5);
+    if (level5) {
+      level5.onResize(renderWidth, renderHeight);
+    }
+  }
+
+  /**
+   * Cycle to the next resolution option
+   */
+  private cycleResolution(): void {
+    this.resolutionIndex = (this.resolutionIndex + 1) % this.RESOLUTION_OPTIONS.length;
+    this.applyResolutionScale();
   }
 
   private animate = (): void => {
@@ -171,9 +280,21 @@ export class Game {
       this.showPerfStats = !this.showPerfStats;
     }
 
+    // Toggle anti-aliasing with L key
+    if (this.input.wasKeyJustPressed('KeyL')) {
+      this.aaEnabled = !this.aaEnabled;
+      this.ditherMaterial.uniforms.aaEnabled.value = this.aaEnabled;
+    }
+
+    // Cycle resolution with R key
+    if (this.input.wasKeyJustPressed('KeyR')) {
+      this.cycleResolution();
+    }
+
     // Track Level 5 key presses (processed after physics)
     const level5AddPressed = this.input.wasKeyJustPressed('Equal');
     const level5RemovePressed = this.input.wasKeyJustPressed('Minus');
+    const level5ToggleShrinkPressed = this.input.wasKeyJustPressed('KeyK');
 
     const frameStart = performance.now();
     let t0: number;
@@ -210,6 +331,9 @@ export class Game {
         }
         if (level5AddPressed) {
           level5.addPortalPair();
+        }
+        if (level5ToggleShrinkPressed) {
+          level5.toggleProximityShrinking();
         }
       }
     }
@@ -252,24 +376,55 @@ export class Game {
     t0 = performance.now();
     const allPortals = this.levelManager.getAllPortals();
     const playerPos = this.player.position;
+    
+    // Disable particle updates for off-screen portals (CPU optimization)
+    // Bounding spheres are still updated for GPU frustum culling during portal renders
+    this.portalRenderer.updateParticleVisibility(allPortals);
+    
     for (const portal of allPortals) {
       portal.update(dt, playerPos);
     }
     this.perfStats.particles = performance.now() - t0;
 
+    // Update Level 5 animated blocks (if player is in Level 5)
+    if (this.player.currentLevelId === 5) {
+      const level5 = this.levelManager.getLevel<Level5>(5);
+      if (level5) {
+        level5.updateBlocks(dt);
+      }
+    }
+
     // Check portal crossings
     this.checkPortalCrossings();
 
-    // Render portal views
+    // Render portal views with level culling
+    // Each portal only renders its destination level for GPU efficiency
     t0 = performance.now();
-    this.portalRenderer.renderAll(allPortals, this.scene);
+    this.portalRenderer.renderAll(
+      allPortals, 
+      this.scene,
+      // Before each portal render: show only the destination level
+      (destLevelId: number) => {
+        this.levelManager.showOnlyLevel(destLevelId, false); // Don't touch portal visibility (handled by renderPortal)
+      }
+    );
     this.perfStats.portalRender = performance.now() - t0;
 
-    // Render main view
+    // Render main view - show only current level
     t0 = performance.now();
-    this.portalRenderer.resetRenderTarget();
+    this.levelManager.showOnlyLevel(this.player.currentLevelId);
+    
+    // Render scene to offscreen target
+    this.renderer.setRenderTarget(this.mainRenderTarget);
     this.renderer.render(this.scene, this.camera);
+    
+    // Apply dithering post-process to final output (reduces color banding)
+    this.renderer.setRenderTarget(null);
+    this.renderer.render(this.ditherScene, this.ditherCamera);
     this.perfStats.mainRender = performance.now() - t0;
+    
+    // Restore all visibility after rendering (for physics raycasts, etc.)
+    this.levelManager.showAllLevels();
     
     this.perfStats.total = performance.now() - frameStart;
 
@@ -330,6 +485,17 @@ export class Game {
           velocity
         );
 
+        // Push exit position forward from exit portal so reverse crossing detection works
+        // Without this, player exits at distance ~0 from exit portal, and walking backwards
+        // fails the "prevDist > nearClipOffset" check since prevDist would be ~0
+        const exitNormal = portal.destination!.getNormal();
+        const exitPortalPos = portal.destination!.mesh.position;
+        const exitDistance = position.clone().sub(exitPortalPos).dot(exitNormal);
+        const minExitDistance = this.camera.near + 0.02; // Slightly past threshold
+        if (exitDistance < minExitDistance) {
+          position.add(exitNormal.clone().multiplyScalar(minExitDistance - exitDistance));
+        }
+
         // Teleport player with momentum
         this.player.teleportThroughPortal(position, quaternion, newVelocity);
 
@@ -343,8 +509,19 @@ export class Game {
           const newLevelId = portal.destination.levelId;
           this.player.currentLevelId = newLevelId;
 
-          // Load adjacent levels
+          // Load adjacent levels - process immediately since we're after world.step()
           this.levelManager.ensureAdjacentLevelsLoaded(newLevelId);
+          this.levelManager.processPendingLevelChanges();
+        }
+
+        // Trigger fade-in effect for portal meshes (except the exit portal)
+        // portal = entrance (what we walked into)
+        // portal.destination = exit (where we came out, now behind us)
+        // The exit should NOT fade since we just came through it
+        for (const p of portals) {
+          if (p !== portal.destination) {
+            p.startFadeIn();
+          }
         }
 
         break;
@@ -393,14 +570,18 @@ export class Game {
       if (level5) {
         const pairCount = level5.getPortalPairCount();
         const gridSize = level5.getGridSize();
-        level5Section = `<br><span style="color: #ff8800">Portal Stress Test: ${pairCount} pairs (${gridSize}x${gridSize}) | - to remove | = to add</span>`;
+        const shrinkStatus = level5.isProximityShrinkingEnabled() ? 'ON' : 'OFF';
+        level5Section = `<br><span style="color: #ff8800">Portal Stress Test: ${pairCount} pairs (${gridSize}x${gridSize}) | - to remove | = to add | K: Shrink (${shrinkStatus})</span>`;
       }
     }
 
+    const aaStatus = this.aaEnabled ? 'ON' : 'OFF';
+    const resScale = this.RESOLUTION_OPTIONS[this.resolutionIndex].label;
+    
     this.hud.innerHTML = `
-      WASD: Move | Mouse: Look | Space: Jump | LMB: Grapple | Shift: Slowdown | P: Perf | Click to lock<br>
+      WASD: Move | Mouse: Look | Space: Jump | LMB: Grapple | Shift: Slowdown | P: Perf | L: AA | R: Res | Click to lock<br>
       <br>
-      FPS: ${this.fps} | Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)})<br>
+      FPS: ${this.fps} | Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)}) | AA: ${aaStatus} | Res: ${resScale}<br>
       Velocity: (${fmt(vel.x, 2)}, ${fmt(vel.y, 2)}, ${fmt(vel.z, 2)}) | Speed: ${speed}<br>
       Current Level: ${this.player.currentLevelId} | Grapple: ${grappleStatus}<br>
       Loaded Levels: [${loadedLevels}]${level5Section}${perfSection}

@@ -3,8 +3,8 @@ import { Portal } from '../entities/Portal';
 
 // Adaptive resolution thresholds
 const RES_HIGH = 1024;    // 2 or fewer portals
-const RES_MEDIUM = 512;   // 3-5 portals
-const RES_LOW = 256;      // 6+ portals
+const RES_MEDIUM = 1024;  // 3-5 portals
+const RES_LOW = 256;     // 6+ portals
 
 /**
  * PortalRenderer - Handles rendering portal views to render targets
@@ -56,9 +56,10 @@ export class PortalRenderer {
    * @param portal The portal to render
    * @param scene The scene to render
    * @param resolution Optional resolution override (for adaptive quality)
-   * @param allPortals All portals to hide during render (prevents seeing portals through portals)
+   * @param allPortals All portals for visibility management
+   * @param depth Render depth: 0 = full detail with particles, 1 = rings only
    */
-  renderPortal(portal: Portal, scene: THREE.Scene, resolution?: number, allPortals?: Portal[]): void {
+  renderPortal(portal: Portal, scene: THREE.Scene, resolution?: number, allPortals?: Portal[], depth = 0): void {
     if (!portal.destination) return;
     
     // Skip rendering for shrunk/distant portals (performance optimization)
@@ -122,12 +123,32 @@ export class PortalRenderer {
     // Oblique near-plane clipping
     this.applyObliqueClipping(portalCam, dstPos, dstQuat);
 
-    // Hide ALL portal surfaces during render (no recursive portal views)
-    const hiddenPortals: Portal[] = allPortals || [portal, dest];
+    const allPortalsList: Portal[] = allPortals || [portal, dest];
     
-    for (const p of hiddenPortals) {
-      p.mesh.visible = false;
-      p.border.visible = false;
+    // Set up portal visibility for this render
+    for (const p of allPortalsList) {
+      if (p === portal) {
+        // Source portal: hidden, but sparks visible for self-viewing
+        p.mesh.visible = false;
+        p.border.visible = false;
+        const sparks = p.getSparkSystem();
+        if (sparks) sparks.visible = true;
+      } else if (p === dest) {
+        // Destination portal: completely hidden (camera is at this position)
+        p.mesh.visible = false;
+        p.border.visible = false;
+        const sparks = p.getSparkSystem();
+        if (sparks) sparks.visible = false;
+      } else {
+        // Other portals: show particles only (no mesh, no ring)
+        // NOTE: Nested portal textures disabled due to screen-space UV glitches
+        // To re-enable rings: set p.border.visible = true
+        // To re-enable textures: set p.mesh.visible = (depth === 0)
+        p.mesh.visible = false;
+        p.border.visible = false;
+        const sparks = p.getSparkSystem();
+        if (sparks) sparks.visible = (depth === 0);
+      }
     }
 
     // Render to portal's render target
@@ -135,10 +156,12 @@ export class PortalRenderer {
     this.renderer.clear(true, true, true);
     this.renderer.render(scene, portalCam);
 
-    // Restore visibility for all portals
-    for (const p of hiddenPortals) {
+    // Restore visibility for all portals (border hidden by default - particles create the visual)
+    for (const p of allPortalsList) {
       p.mesh.visible = true;
-      p.border.visible = true;
+      p.border.visible = false;
+      const sparks = p.getSparkSystem();
+      if (sparks) sparks.visible = true;
     }
 
     // Update texture reference
@@ -183,9 +206,23 @@ export class PortalRenderer {
 
   /**
    * Render all portals in a list with frustum culling and adaptive resolution
+   * Uses two-pass rendering for 1-deep recursive portal views:
+   * - Pass 1: Render all portals at depth 1 (geometry + rings, no particles/textures)
+   * - Pass 2: Re-render visible portals at depth 0 (shows nested portal textures + particles)
+   * 
+   * @param portals All portals to consider
+   * @param scene The scene to render
+   * @param onBeforePortalRender Optional callback before each portal render (for level culling)
+   *        Called with destination level ID so caller can show only that level
+   * @param onAfterAllPortals Optional callback after all portal renders complete
    */
-  renderAll(portals: Portal[], scene: THREE.Scene): void {
-    // First pass: determine which portals are visible and should render
+  renderAll(
+    portals: Portal[], 
+    scene: THREE.Scene,
+    onBeforePortalRender?: (destLevelId: number) => void,
+    onAfterAllPortals?: () => void
+  ): void {
+    // Determine which portals are visible to main camera
     const visiblePortals: Portal[] = [];
     
     for (const portal of portals) {
@@ -201,10 +238,35 @@ export class PortalRenderer {
     // Determine adaptive resolution based on visible count
     const resolution = this.getAdaptiveResolution(visiblePortals.length);
 
-    // Second pass: render visible portals at appropriate resolution
-    // Pass all portals so they can be hidden during render (no portal-through-portal)
+    // PASS 1: Render ALL portals at depth 1 (geometry + rings, no particles/textures)
+    // This creates textures for nested portal views
+    // NOTE: Disabled - nested portal textures cause glitches due to screen-space UVs
+    // To re-enable: uncomment this block and set p.mesh.visible = (depth === 0) in renderPortal
+    /*
+    for (const portal of portals) {
+      if (!portal.destination || !portal.shouldRenderView()) continue;
+      
+      if (onBeforePortalRender && portal.destination) {
+        onBeforePortalRender(portal.destination.levelId);
+      }
+      
+      this.renderPortal(portal, scene, resolution, portals, 1);
+    }
+    */
+
+    // PASS 2: Re-render portals visible to main camera at depth 0
+    // Shows nested portal textures (from pass 1) and particles
     for (const portal of visiblePortals) {
-      this.renderPortal(portal, scene, resolution, portals);
+      if (onBeforePortalRender && portal.destination) {
+        onBeforePortalRender(portal.destination.levelId);
+      }
+      
+      this.renderPortal(portal, scene, resolution, portals, 0);
+    }
+    
+    // Call completion hook
+    if (onAfterAllPortals) {
+      onAfterAllPortals();
     }
   }
 
@@ -219,6 +281,38 @@ export class PortalRenderer {
       count++;
     }
     return count;
+  }
+
+  /**
+   * Update particle visibility for all portals based on main camera frustum
+   * Enables particle updates for:
+   * - Portals visible to main camera
+   * - Portals in levels that visible portals lead to (so they animate when seen through portals)
+   * This saves CPU time by skipping particle simulation for truly invisible portals
+   */
+  updateParticleVisibility(portals: Portal[]): void {
+    // First pass: find which levels need particle updates
+    // (current view + any level visible through a portal)
+    const levelsNeedingUpdates = new Set<number>();
+    
+    for (const portal of portals) {
+      if (this.isPortalVisible(portal)) {
+        // This portal is visible - its level needs updates
+        levelsNeedingUpdates.add(portal.levelId);
+        
+        // If this portal leads somewhere, that destination level also needs updates
+        // (we'll see those portals' particles through this portal)
+        if (portal.destination) {
+          levelsNeedingUpdates.add(portal.destination.levelId);
+        }
+      }
+    }
+    
+    // Second pass: enable/disable updates based on level membership
+    for (const portal of portals) {
+      const needsUpdate = levelsNeedingUpdates.has(portal.levelId);
+      portal.setParticleUpdatesEnabled(needsUpdate);
+    }
   }
 
   /**

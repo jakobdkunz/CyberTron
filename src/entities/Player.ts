@@ -561,11 +561,14 @@ export class Player {
     newQuat: THREE.Quaternion,
     newVelocity: THREE.Vector3
   ): void {
-    // Set physics body position (account for eye height)
-    this.body.setTranslation(
-      { x: newPos.x, y: newPos.y - PLAYER_HEIGHT / 2, z: newPos.z },
-      true
-    );
+    const bodyPos = { x: newPos.x, y: newPos.y - PLAYER_HEIGHT / 2, z: newPos.z };
+    
+    // For kinematic position-based bodies, use setNextKinematicTranslation
+    // This properly prepares the body for the next physics step
+    this.body.setNextKinematicTranslation(bodyPos);
+    
+    // Also set the actual translation to match (for immediate camera update)
+    this.body.setTranslation(bodyPos, true);
 
     // Extract yaw, pitch, and roll from quaternion
     const euler = new THREE.Euler().setFromQuaternion(newQuat, 'YXZ');
@@ -578,6 +581,9 @@ export class Player {
 
     // Update camera immediately
     this.updateCameraFromBody();
+    
+    // Update previous position to new location to prevent double-crossing detection
+    this.prevPosition.copy(this.camera.position);
   }
 
   /**

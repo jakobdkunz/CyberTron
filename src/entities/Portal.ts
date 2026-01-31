@@ -83,6 +83,13 @@ export class Portal {
   private basePosition: THREE.Vector3;
   private sparkDensity = 1.0; // 1.0 = full, 0.25 = 25% of particles visible
   private cachedSizes: Float32Array | null = null; // Cache for restoring after LOD
+  private particleUpdatesEnabled = true; // Skip CPU particle updates when portal not visible
+  
+  // Fade-in effect when entering through a portal
+  private fadeOpacity = 1.0;
+  private fadeTarget = 1.0;
+  private isFading = false;
+  private static readonly FADE_SPEED = 3.0; // Fade duration ~0.33 seconds
 
   constructor(
     scene: THREE.Scene,
@@ -97,23 +104,23 @@ export class Portal {
     this.scene = scene;
     this.basePosition = position.clone();
 
-    // Create render target
+    // Create render target with 16-bit float precision to avoid banding
     this.renderTarget = new THREE.WebGLRenderTarget(PORTAL_RES, PORTAL_RES, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
-      format: THREE.RGBAFormat,
-      type: THREE.UnsignedByteType,
+      type: THREE.HalfFloatType,
     });
-    this.renderTarget.texture.colorSpace = THREE.SRGBColorSpace;
 
-    // Screen-space shader material
+    // Screen-space shader material with opacity support for fade-in
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         portalTexture: { value: this.renderTarget.texture },
+        opacity: { value: 1.0 },
       },
       vertexShader: portalVertexShader,
       fragmentShader: portalFragmentShader,
       side: THREE.DoubleSide,
+      transparent: true,
     });
 
     // Portal surface (passable - no collision)
@@ -167,7 +174,8 @@ export class Portal {
     this.border.position.copy(position);
     this.border.rotation.copy(rotation);
     this.border.userData.isPortal = true; // Mark for grapple raycast to skip
-    // Border hidden - particle effects create the visual instead
+    this.border.visible = false; // Hidden by default - particles create the visual, but shown in portal views
+    scene.add(this.border);
 
     // Camera for rendering portal view
     this.camera = new THREE.PerspectiveCamera(75, 1, 0.1, 1000);
@@ -261,7 +269,13 @@ export class Portal {
     });
 
     this.sparkSystem = new THREE.Points(geometry, material);
-    this.sparkSystem.frustumCulled = false;
+    
+    // Enable frustum culling with a bounding sphere that encompasses all particles
+    // Particles emanate from ring (radius ~2) outward for ~0.8s at ~1.5 units/sec = max ~3.2 from center
+    // Use 4 units for safety margin
+    this.sparkSystem.frustumCulled = true;
+    geometry.boundingSphere = new THREE.Sphere(this.mesh.position.clone(), 4);
+    
     this.scene.add(this.sparkSystem);
   }
 
@@ -338,6 +352,15 @@ export class Portal {
 
   private updateSparks(dt: number): void {
     if (!this.sparkData || !this.sparkSystem) return;
+    
+    // Update bounding sphere center to follow portal position (for frustum culling)
+    const geometry = this.sparkSystem.geometry;
+    if (geometry.boundingSphere) {
+      geometry.boundingSphere.center.copy(this.mesh.position);
+    }
+    
+    // Skip CPU-intensive particle simulation if portal not visible
+    if (!this.particleUpdatesEnabled) return;
 
     const positions = this.sparkData.positions;
     const velocities = this.sparkData.velocities;
@@ -394,23 +417,28 @@ export class Portal {
         // Move outward from ring (velocities[i3] stores radial speed)
         radii[i] += velocities[i3] * dt;
         
-        // Kill particles that are too close to center (only when portal is large enough)
-        // Use 1.2 threshold (60% of full ring radius of 2)
-        if (this.currentScale >= 0.5 && radii[i] < 1.2) {
-          ages[i] = lifetimes[i]; // Mark as dead
-          sizes[i] = 0;
-          continue;
-        }
-        
-        // If particle is inside the ring (portal expanded), push it outward
+        // FIRST: Push particles outward if portal has expanded
         // This keeps particles visible during growth animation
         if (radii[i] < minAllowedRadius) {
           // Spread particles out from ring edge with varying distances
           radii[i] = minAllowedRadius + Math.random() * 0.4 * this.currentScale;
+          // Re-randomize angle so pushed particles distribute around the ring
+          angles[i] = Math.random() * Math.PI * 2;
+          // Re-randomize spin speed so they don't all move in lockstep
+          spinSpeeds[i] = -RING_SPIN_SPEED * (0.7 + Math.random() * 0.6);
           // Randomize age so they don't all fade together (0-40% of lifetime)
           ages[i] = Math.random() * 0.4 * lifetimes[i];
           // Update velocity to match new scale
-          velocities[i * 3] = (RING_SPEED_MIN + Math.random() * (RING_SPEED_MAX - RING_SPEED_MIN)) * this.currentScale;
+          velocities[i * 3] = RING_SPEED_MIN + Math.random() * (RING_SPEED_MAX - RING_SPEED_MIN);
+        }
+        
+        // THEN: Kill particles that somehow ended up inside the portal center
+        // Use dynamic threshold based on current scale (60% of ring radius)
+        const killThreshold = effectiveSparkRadius * 0.6;
+        if (radii[i] < killThreshold) {
+          ages[i] = lifetimes[i]; // Mark as dead
+          sizes[i] = 0;
+          continue;
         }
         
         // Calculate position in local space
@@ -456,8 +484,15 @@ export class Portal {
     }
 
     // Update expansion based on player distance
+    // Linked portals share expansion state - if player is near either portal, both expand
     if (this.expansionEnabled && playerPosition) {
-      const distance = playerPosition.distanceTo(this.basePosition);
+      const distanceToSelf = playerPosition.distanceTo(this.basePosition);
+      const distanceToDest = this.destination?.expansionEnabled 
+        ? playerPosition.distanceTo(this.destination.basePosition)
+        : Infinity;
+      
+      // Use minimum distance to either portal in the pair
+      const distance = Math.min(distanceToSelf, distanceToDest);
       
       // Calculate target scale based on distance
       if (distance < EXPANSION_DISTANCE) {
@@ -472,6 +507,20 @@ export class Portal {
       const lerpSpeed = 8;
       this.currentScale += (this.targetScale - this.currentScale) * Math.min(1, lerpSpeed * dt);
       this.applyScale(this.currentScale);
+    }
+    
+    // Update fade-in effect
+    if (this.isFading) {
+      this.fadeOpacity += (this.fadeTarget - this.fadeOpacity) * Math.min(1, Portal.FADE_SPEED * dt);
+      
+      // Check if fade is complete
+      if (Math.abs(this.fadeOpacity - this.fadeTarget) < 0.01) {
+        this.fadeOpacity = this.fadeTarget;
+        this.isFading = false;
+      }
+      
+      // Apply opacity to material
+      this.material.uniforms.opacity.value = this.fadeOpacity;
     }
   }
 
@@ -677,6 +726,24 @@ export class Portal {
   }
 
   /**
+   * Start a fade-in effect (mesh fades from transparent to opaque)
+   * Used when entering through a portal to smooth the transition
+   */
+  startFadeIn(): void {
+    this.fadeOpacity = 0;
+    this.fadeTarget = 1;
+    this.isFading = true;
+    this.material.uniforms.opacity.value = 0;
+  }
+
+  /**
+   * Check if the portal is currently fading
+   */
+  isFadingIn(): boolean {
+    return this.isFading;
+  }
+
+  /**
    * Remove portal from scene and physics world
    */
   dispose(scene: THREE.Scene, world?: RAPIER.World): void {
@@ -734,14 +801,12 @@ export class Portal {
     // Dispose old render target
     this.renderTarget.dispose();
     
-    // Create new render target at new resolution
+    // Create new render target at new resolution (16-bit float to avoid banding)
     this.renderTarget = new THREE.WebGLRenderTarget(resolution, resolution, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
-      format: THREE.RGBAFormat,
-      type: THREE.UnsignedByteType,
+      type: THREE.HalfFloatType,
     });
-    this.renderTarget.texture.colorSpace = THREE.SRGBColorSpace;
     
     // Update material reference
     this.material.uniforms.portalTexture.value = this.renderTarget.texture;
@@ -752,6 +817,22 @@ export class Portal {
    */
   getRenderResolution(): number {
     return this.currentResolution;
+  }
+
+  /**
+   * Enable/disable CPU particle updates (for frustum culling optimization)
+   * When disabled, particles freeze but bounding sphere is still updated for GPU culling
+   * @param enabled Whether to run particle simulation
+   */
+  setParticleUpdatesEnabled(enabled: boolean): void {
+    this.particleUpdatesEnabled = enabled;
+  }
+
+  /**
+   * Check if particle updates are enabled
+   */
+  isParticleUpdatesEnabled(): boolean {
+    return this.particleUpdatesEnabled;
   }
 
   /**

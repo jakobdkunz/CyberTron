@@ -277,4 +277,45 @@ export class LevelManager {
   getLevel<T extends LevelChunk>(levelId: number): T | undefined {
     return this.levels.get(levelId) as T | undefined;
   }
+
+  /**
+   * Show only the specified level, hide all others (for GPU culling)
+   * @param levelId The level to show
+   * @param includePortals Whether to also show/hide portal visuals
+   */
+  showOnlyLevel(levelId: number, includePortals = true): void {
+    for (const [id, level] of this.levels) {
+      if (!level.loaded) continue;
+      
+      const visible = id === levelId;
+      level.setObjectsVisible(visible);
+      if (includePortals) {
+        level.setPortalsVisible(visible);
+      }
+    }
+  }
+
+  /**
+   * Show all loaded levels (restore visibility after culling)
+   */
+  showAllLevels(): void {
+    for (const level of this.levels.values()) {
+      if (!level.loaded) continue;
+      level.setObjectsVisible(true);
+      level.setPortalsVisible(true);
+    }
+  }
+
+  /**
+   * Set visibility for a specific level
+   */
+  setLevelVisibility(levelId: number, visible: boolean, includePortals = true): void {
+    const level = this.levels.get(levelId);
+    if (!level || !level.loaded) return;
+    
+    level.setObjectsVisible(visible);
+    if (includePortals) {
+      level.setPortalsVisible(visible);
+    }
+  }
 }
