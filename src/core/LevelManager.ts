@@ -5,9 +5,9 @@ import { Level1 } from '../levels/Level1';
 import { Level2 } from '../levels/Level2';
 import { Level3 } from '../levels/Level3';
 import { Level4 } from '../levels/Level4';
+import { Level5 } from '../levels/Level5';
+import { Level10 } from '../levels/Level10';
 import { Portal } from '../entities/Portal';
-
-const TOTAL_LEVELS = 4;
 
 /**
  * LevelManager - Manages loading/unloading of level chunks
@@ -17,16 +17,25 @@ export class LevelManager {
   private world: RAPIER.World;
   private levels: Map<number, LevelChunk> = new Map();
   private loadedLevels: Set<number> = new Set();
+  
+  // Deferred level changes to avoid modifying physics during step
+  private pendingLevelChange: number | null = null;
 
   constructor(scene: THREE.Scene, world: RAPIER.World) {
     this.scene = scene;
     this.world = world;
 
     // Register all levels
+    // Hub (Level 0) - starting area with portals to testing and campaign
     this.registerLevel(new Level1());
+    // Testing area (Levels 1-4)
     this.registerLevel(new Level2());
     this.registerLevel(new Level3());
     this.registerLevel(new Level4());
+    // Portal stress test (Level 5)
+    this.registerLevel(new Level5());
+    // Main campaign (Levels 10+)
+    this.registerLevel(new Level10());
   }
 
   private registerLevel(level: LevelChunk): void {
@@ -74,31 +83,74 @@ export class LevelManager {
   }
 
   /**
-   * Ensure a level and its adjacent levels are loaded (adjacency-based loading)
-   * Handles wrapping: Level 4 is adjacent to Level 1
+   * Queue a level change to be processed after physics step
+   * This prevents modifying the physics world during iteration
    */
-  async ensureAdjacentLevelsLoaded(currentLevelId: number): Promise<void> {
+  queueLevelChange(newLevelId: number): void {
+    this.pendingLevelChange = newLevelId;
+  }
+
+  /**
+   * Process any pending level changes (call AFTER world.step())
+   */
+  processPendingLevelChanges(): void {
+    if (this.pendingLevelChange !== null) {
+      const levelId = this.pendingLevelChange;
+      this.pendingLevelChange = null;
+      this.ensureLinkedLevelsLoadedImmediate(levelId);
+    }
+  }
+
+  /**
+   * Ensure a level and all levels it links to are loaded (graph-based loading)
+   * Only loads levels that are directly connected via portals from the current level
+   */
+  async ensureLinkedLevelsLoaded(currentLevelId: number): Promise<void> {
+    // Queue for deferred processing to avoid physics conflicts
+    this.queueLevelChange(currentLevelId);
+  }
+
+  /**
+   * Immediate version - actually performs the level loading/unloading
+   * Should only be called when physics is not being stepped
+   */
+  private ensureLinkedLevelsLoadedImmediate(currentLevelId: number): void {
     const shouldBeLoaded = new Set<number>();
     
-    // Current level
+    // Current level must be loaded
     shouldBeLoaded.add(currentLevelId);
     
-    // Previous level (with wrapping)
-    const prevLevel = currentLevelId === 0 ? TOTAL_LEVELS - 1 : currentLevelId - 1;
-    shouldBeLoaded.add(prevLevel);
+    // Get the current level to find its portal connections
+    const currentLevel = this.levels.get(currentLevelId);
+    if (currentLevel && currentLevel.loaded) {
+      // Add all levels that this level's portals connect to
+      for (const linkedId of currentLevel.getLinkedLevelIds()) {
+        if (this.levels.has(linkedId)) {
+          shouldBeLoaded.add(linkedId);
+        }
+      }
+    }
     
-    // Next level (with wrapping)
-    const nextLevel = (currentLevelId + 1) % TOTAL_LEVELS;
-    shouldBeLoaded.add(nextLevel);
-
-    // Load new neighbors
-    for (const id of shouldBeLoaded) {
-      if (!this.loadedLevels.has(id) && this.levels.has(id)) {
-        await this.loadLevel(id);
+    // Also check: if we're IN a level that was reached via portal,
+    // keep the source level loaded so the return portal works
+    for (const [levelId, level] of this.levels) {
+      if (level.loaded) {
+        const linkedIds = level.getLinkedLevelIds();
+        if (linkedIds.includes(currentLevelId)) {
+          // This level has a portal TO us, keep it loaded for return journey
+          shouldBeLoaded.add(levelId);
+        }
       }
     }
 
-    // Unload distant levels
+    // Load new linked levels
+    for (const id of shouldBeLoaded) {
+      if (!this.loadedLevels.has(id) && this.levels.has(id)) {
+        this.loadLevelImmediate(id);
+      }
+    }
+
+    // Unload distant levels (not connected to current)
     for (const id of Array.from(this.loadedLevels)) {
       if (!shouldBeLoaded.has(id)) {
         this.unloadLevel(id);
@@ -107,33 +159,64 @@ export class LevelManager {
   }
 
   /**
-   * Link cross-level portals (green portals connect between adjacent levels)
-   * Links Level N to Level N+1, and Level 4 back to Level 1 (loop)
+   * Immediate level load (synchronous)
+   */
+  private loadLevelImmediate(levelId: number): boolean {
+    const level = this.levels.get(levelId);
+    if (!level) {
+      console.warn(`Level ${levelId} not found`);
+      return false;
+    }
+
+    if (this.loadedLevels.has(levelId)) {
+      return true; // Already loaded
+    }
+
+    level.load(this.scene, this.world);
+    this.loadedLevels.add(levelId);
+    
+    // Link portals after loading
+    this.linkPortals();
+    
+    return true;
+  }
+
+  /**
+   * @deprecated Use ensureLinkedLevelsLoaded instead
+   */
+  async ensureAdjacentLevelsLoaded(currentLevelId: number): Promise<void> {
+    return this.ensureLinkedLevelsLoaded(currentLevelId);
+  }
+
+  /**
+   * Link cross-level portals based on their destinationLevelId property
+   * Each portal with a destinationLevelId is linked to an entry portal in the target level
    */
   private linkPortals(): void {
-    // Get all green (cross-level) portals from loaded levels
-    const greenPortals: Portal[] = [];
+    // Get all cross-level portals (those with destinationLevelId set)
+    const crossLevelPortals: Portal[] = [];
     for (const levelId of this.loadedLevels) {
       const level = this.levels.get(levelId);
       if (level) {
-        const levelPortals = level.getPortals().filter(p => p.color === 0x00ff00);
-        greenPortals.push(...levelPortals);
+        const levelPortals = level.getPortals().filter(p => p.destinationLevelId !== null);
+        crossLevelPortals.push(...levelPortals);
       }
     }
 
-    // Link green portals between adjacent levels
-    // Level N's exit connects to Level N+1's entry (with wrapping)
-    for (const portal of greenPortals) {
-      // Calculate destination level (with wrapping for loop)
-      const destLevelId = (portal.levelId + 1) % TOTAL_LEVELS;
+    // Link portals to their destinations
+    for (const sourcePortal of crossLevelPortals) {
+      const destLevelId = sourcePortal.destinationLevelId!;
       
-      const destPortal = greenPortals.find(
-        p => p.levelId === destLevelId && p !== portal
+      // Find entry portal in destination level (portal that links back to source level)
+      const destPortal = crossLevelPortals.find(
+        p => p.levelId === destLevelId && 
+             p.destinationLevelId === sourcePortal.levelId &&
+             p !== sourcePortal
       );
       
       if (destPortal) {
-        portal.linkTo(destPortal);
-        destPortal.linkTo(portal);
+        sourcePortal.linkTo(destPortal);
+        // Note: bidirectional linking happens naturally as both portals are processed
       }
     }
   }
@@ -175,9 +258,23 @@ export class LevelManager {
   }
 
   /**
-   * Get total number of levels
+   * Get total number of registered levels
    */
   getTotalLevels(): number {
-    return TOTAL_LEVELS;
+    return this.levels.size;
+  }
+
+  /**
+   * Get all registered level IDs
+   */
+  getRegisteredLevelIds(): number[] {
+    return Array.from(this.levels.keys()).sort((a, b) => a - b);
+  }
+
+  /**
+   * Get a level by ID (for special level interactions)
+   */
+  getLevel<T extends LevelChunk>(levelId: number): T | undefined {
+    return this.levels.get(levelId) as T | undefined;
   }
 }

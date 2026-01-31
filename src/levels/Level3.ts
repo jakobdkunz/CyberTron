@@ -29,7 +29,7 @@ export class Level3 extends LevelChunk {
       new THREE.Vector3(0, 2, 5),
       new THREE.Euler(0, Math.PI, 0),
       0x00ff00,
-      { enableLightning: true, enableExpansion: true }
+      { destinationLevelId: 1 }
     );
 
     // Start platform (large, safe)
@@ -104,7 +104,8 @@ export class Level3 extends LevelChunk {
       scene, world,
       new THREE.Vector3(8, 3, -8),
       new THREE.Euler(0, -Math.PI / 2, 0),
-      0xffff00 // Yellow for shortcuts
+      0xffff00, // Yellow for shortcuts
+      { enableExpansion: false }
     );
 
     // Comes out partway through the level
@@ -112,7 +113,8 @@ export class Level3 extends LevelChunk {
       scene, world,
       new THREE.Vector3(10, 10, -75),
       new THREE.Euler(0, -Math.PI / 2, 0),
-      0xffff00
+      0xffff00,
+      { enableExpansion: false }
     );
 
     shortcutA.linkTo(shortcutB);
@@ -141,7 +143,7 @@ export class Level3 extends LevelChunk {
       new THREE.Vector3(0, 6, -158),
       new THREE.Euler(0, 0, 0),
       0x00ff00,
-      { enableLightning: true, enableExpansion: true }
+      { destinationLevelId: 3 }
     );
 
     // Add some ambient lighting cues (glowing blocks)

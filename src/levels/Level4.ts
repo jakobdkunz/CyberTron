@@ -28,7 +28,7 @@ export class Level4 extends LevelChunk {
       new THREE.Vector3(0, 2, 5),
       new THREE.Euler(0, Math.PI, 0),
       0x00ff00,
-      { enableLightning: true, enableExpansion: true }
+      { destinationLevelId: 2 }
     );
 
     // Start platform
@@ -69,7 +69,8 @@ export class Level4 extends LevelChunk {
       scene, world,
       new THREE.Vector3(0, 16.1, -25),
       new THREE.Euler(-Math.PI / 2, 0, 0), // Facing up
-      0xff00ff
+      0xff00ff,
+      { enableExpansion: false }
     );
 
     // Wall portal - fling out horizontally with speed
@@ -77,7 +78,8 @@ export class Level4 extends LevelChunk {
       scene, world,
       new THREE.Vector3(-15, 20, -40),
       new THREE.Euler(0, Math.PI / 2, 0), // Facing +X
-      0xff00ff
+      0xff00ff,
+      { enableExpansion: false }
     );
 
     flingEntry.linkTo(flingExit);
@@ -168,14 +170,14 @@ export class Level4 extends LevelChunk {
       this.addMesh(scene, cube);
     }
 
-    // Exit portal - loops back to Level 1!
-    // This creates a cycle: 1 -> 2 -> 3 -> 4 -> 1
+    // Exit portal - returns to Hub (Level 0)!
+    // Testing area cycle complete: Hub -> 1 -> 2 -> 3 -> Hub
     this.addPortal(
       scene, world,
       new THREE.Vector3(10, 4, -175),
       new THREE.Euler(0, 0, 0),
       0x00ff00,
-      { enableLightning: true, enableExpansion: true }
+      { destinationLevelId: 0 }
     );
 
     // === Bonus: Speedrun Shortcut Portal ===
@@ -186,14 +188,16 @@ export class Level4 extends LevelChunk {
       scene, world,
       new THREE.Vector3(-10, 18, -15),
       new THREE.Euler(0, Math.PI / 2, 0),
-      0xff4400
+      0xff4400,
+      { enableExpansion: false }
     );
 
     const secretExit = this.addPortal(
       scene, world,
       new THREE.Vector3(10, 3, -150),
       new THREE.Euler(0, 0, 0),
-      0xff4400
+      0xff4400,
+      { enableExpansion: false }
     );
 
     secretEntry.linkTo(secretExit);

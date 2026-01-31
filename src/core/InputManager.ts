@@ -3,6 +3,7 @@
  */
 export class InputManager {
   private keys: Record<string, boolean> = {};
+  private keysJustPressed: Record<string, boolean> = {};
   private mouse = { x: 0, y: 0 };
   private mouseButtons: Record<number, boolean> = {};
   private _isLocked = false;
@@ -24,6 +25,18 @@ export class InputManager {
     return this.keys[code] ?? false;
   }
 
+  /**
+   * Returns true only on the first frame a key is pressed
+   * Call this in update loop - it auto-clears after being read
+   */
+  wasKeyJustPressed(code: string): boolean {
+    if (this.keysJustPressed[code]) {
+      this.keysJustPressed[code] = false;
+      return true;
+    }
+    return false;
+  }
+
   isMouseButtonDown(button: number): boolean {
     return this.mouseButtons[button] ?? false;
   }
@@ -39,6 +52,9 @@ export class InputManager {
 
   setup(canvas: HTMLCanvasElement): void {
     window.addEventListener('keydown', (e) => {
+      if (!this.keys[e.code]) {
+        this.keysJustPressed[e.code] = true;
+      }
       this.keys[e.code] = true;
     });
 

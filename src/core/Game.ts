@@ -6,6 +6,7 @@ import { Player } from '../entities/Player';
 import { Portal } from '../entities/Portal';
 import { PortalRenderer } from '../rendering/PortalRenderer';
 import { GrappleSystem } from '../systems/GrappleSystem';
+import { Level5 } from '../levels/Level5';
 import { GRAVITY, PLAYER_HEIGHT } from '../types';
 
 /**
@@ -34,6 +35,22 @@ export class Game {
   private isSlowdown = false;
   private readonly SLOWDOWN_FACTOR = 0.3; // Game runs at 30% speed
   private readonly SLOWDOWN_RANGE_MULTIPLIER = 1.5; // 50% extended grapple range
+
+  // FPS tracking
+  private lastFrameTime = performance.now();
+  private frameCount = 0;
+  private fps = 0;
+  private fpsUpdateAccum = 0;
+
+  // Performance profiling
+  private perfStats = {
+    physics: 0,
+    portalRender: 0,
+    mainRender: 0,
+    particles: 0,
+    total: 0,
+  };
+  private showPerfStats = false;
 
   constructor() {
     // These will be initialized in init()
@@ -104,6 +121,7 @@ export class Game {
     this.levelManager = new LevelManager(this.scene, this.world);
     await this.levelManager.loadLevel(0);
     await this.levelManager.ensureAdjacentLevelsLoaded(0);
+    this.levelManager.processPendingLevelChanges(); // Process immediately at init
     this.player.currentLevelId = 0;
 
     // Handle window resize
@@ -134,6 +152,32 @@ export class Game {
     if (!this.running) return;
     requestAnimationFrame(this.animate);
 
+    // FPS calculation
+    const now = performance.now();
+    const frameDelta = now - this.lastFrameTime;
+    this.lastFrameTime = now;
+    this.frameCount++;
+    this.fpsUpdateAccum += frameDelta;
+    
+    // Update FPS display every 500ms for stability
+    if (this.fpsUpdateAccum >= 500) {
+      this.fps = Math.round((this.frameCount * 1000) / this.fpsUpdateAccum);
+      this.frameCount = 0;
+      this.fpsUpdateAccum = 0;
+    }
+
+    // Toggle perf stats with P key
+    if (this.input.wasKeyJustPressed('KeyP')) {
+      this.showPerfStats = !this.showPerfStats;
+    }
+
+    // Track Level 5 key presses (processed after physics)
+    const level5AddPressed = this.input.wasKeyJustPressed('Equal');
+    const level5RemovePressed = this.input.wasKeyJustPressed('Minus');
+
+    const frameStart = performance.now();
+    let t0: number;
+
     // Handle slowdown (Shift key)
     this.isSlowdown = this.input.isKeyDown('ShiftLeft') || this.input.isKeyDown('ShiftRight');
     if (this.isSlowdown) {
@@ -148,7 +192,27 @@ export class Game {
     const baseDt = 1 / 60;
     const dt = this.isSlowdown ? baseDt * this.SLOWDOWN_FACTOR : baseDt;
     
+    // Physics timing
+    t0 = performance.now();
     this.world.step();
+    this.perfStats.physics = performance.now() - t0;
+
+    // Process any pending level changes AFTER physics step
+    // This prevents modifying physics world during step
+    this.levelManager.processPendingLevelChanges();
+
+    // Level 5 portal stress test controls (must be after physics step)
+    if (this.player.currentLevelId === 5) {
+      const level5 = this.levelManager.getLevel<Level5>(5);
+      if (level5) {
+        if (level5RemovePressed) {
+          level5.removePortalPair();
+        }
+        if (level5AddPressed) {
+          level5.addPortalPair();
+        }
+      }
+    }
 
     // Handle grapple input
     this.handleGrapple();
@@ -185,21 +249,29 @@ export class Game {
     this.grappleSystem.update(this.player.position, this.camera);
 
     // Update portal effects (lightning, expansion)
+    t0 = performance.now();
     const allPortals = this.levelManager.getAllPortals();
     const playerPos = this.player.position;
     for (const portal of allPortals) {
       portal.update(dt, playerPos);
     }
+    this.perfStats.particles = performance.now() - t0;
 
     // Check portal crossings
     this.checkPortalCrossings();
 
     // Render portal views
+    t0 = performance.now();
     this.portalRenderer.renderAll(allPortals, this.scene);
+    this.perfStats.portalRender = performance.now() - t0;
 
     // Render main view
+    t0 = performance.now();
     this.portalRenderer.resetRenderTarget();
     this.renderer.render(this.scene, this.camera);
+    this.perfStats.mainRender = performance.now() - t0;
+    
+    this.perfStats.total = performance.now() - frameStart;
 
     // Update HUD
     this.updateHUD();
@@ -296,13 +368,42 @@ export class Game {
       ? `GRAPPLING (${this.grappleSystem.getDistanceToTarget(this.player.position).toFixed(1)}m)`
       : 'Ready';
 
-    this.hud.innerHTML = `
-      WASD: Move | Mouse: Look | Space: Jump | LMB: Grapple | Shift: Slowdown | Click to lock<br>
+    // Build perf stats section if enabled
+    let perfSection = '';
+    if (this.showPerfStats) {
+      const info = this.renderer.info;
+      const allPortals = this.levelManager.getAllPortals();
+      const visiblePortals = this.portalRenderer.getVisiblePortalCount(allPortals);
+      const resolution = this.portalRenderer.getCurrentResolution(visiblePortals);
+      
+      perfSection = `
       <br>
-      Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)})<br>
+      <span style="color: #ff8800">== PERF STATS (P to toggle) ==</span><br>
+      Frame: ${this.perfStats.total.toFixed(2)}ms | Physics: ${this.perfStats.physics.toFixed(2)}ms<br>
+      Particles: ${this.perfStats.particles.toFixed(2)}ms | Portal Render: ${this.perfStats.portalRender.toFixed(2)}ms | Main: ${this.perfStats.mainRender.toFixed(2)}ms<br>
+      Draw Calls: ${info.render.calls} | Triangles: ${(info.render.triangles / 1000).toFixed(1)}k | Textures: ${info.memory.textures}<br>
+      Portals: ${allPortals.length} total, ${visiblePortals} visible | Resolution: ${resolution}x${resolution}
+      `;
+    }
+
+    // Level 5 portal stress test info
+    let level5Section = '';
+    if (this.player.currentLevelId === 5) {
+      const level5 = this.levelManager.getLevel<Level5>(5);
+      if (level5) {
+        const pairCount = level5.getPortalPairCount();
+        const gridSize = level5.getGridSize();
+        level5Section = `<br><span style="color: #ff8800">Portal Stress Test: ${pairCount} pairs (${gridSize}x${gridSize}) | - to remove | = to add</span>`;
+      }
+    }
+
+    this.hud.innerHTML = `
+      WASD: Move | Mouse: Look | Space: Jump | LMB: Grapple | Shift: Slowdown | P: Perf | Click to lock<br>
+      <br>
+      FPS: ${this.fps} | Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)})<br>
       Velocity: (${fmt(vel.x, 2)}, ${fmt(vel.y, 2)}, ${fmt(vel.z, 2)}) | Speed: ${speed}<br>
       Current Level: ${this.player.currentLevelId} | Grapple: ${grappleStatus}<br>
-      Loaded Levels: [${loadedLevels}]
+      Loaded Levels: [${loadedLevels}]${level5Section}${perfSection}
     `;
     
     // Update double jump indicator

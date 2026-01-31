@@ -25,12 +25,18 @@ const SPARK_RING_MIN = 0.4;     // Minimum ring radius for sparks (visible from 
 const EXPANSION_DISTANCE = 15; // Start expanding at this distance
 const EXPANSION_MIN_SCALE = 0.001; // Minimum portal scale when far away (nearly invisible)
 
+// Performance thresholds
+const RENDER_SKIP_SCALE = 0.15; // Don't render portal view below this scale
+const PARTICLE_SCALE_MIN = 0.2; // Minimum scale multiplier for particle spawn rate
+
 /**
  * Portal configuration options
  */
 export interface PortalOptions {
   enableLightning?: boolean;
   enableExpansion?: boolean;
+  /** Target level ID for cross-level portals */
+  destinationLevelId?: number;
 }
 
 /**
@@ -46,6 +52,10 @@ export class Portal {
   destination: Portal | null = null;
   color: number;
   levelId: number;
+  /** Target level ID for cross-level portals (null = within-level portal) */
+  destinationLevelId: number | null = null;
+  /** Current render target resolution */
+  private currentResolution: number = PORTAL_RES;
 
   // Physics
   private borderBody: RAPIER.RigidBody | null = null;
@@ -71,6 +81,8 @@ export class Portal {
   private targetScale = 1;
   private scene: THREE.Scene;
   private basePosition: THREE.Vector3;
+  private sparkDensity = 1.0; // 1.0 = full, 0.25 = 25% of particles visible
+  private cachedSizes: Float32Array | null = null; // Cache for restoring after LOD
 
   constructor(
     scene: THREE.Scene,
@@ -163,9 +175,14 @@ export class Portal {
     // Always enable spark particle effects for visual border
     this.enableSparks();
     
-    // Initialize optional effects
-    if (options?.enableExpansion) {
+    // Enable expansion by default for performance (can be disabled with enableExpansion: false)
+    if (options?.enableExpansion !== false) {
       this.enableExpansion();
+    }
+    
+    // Set destination level for cross-level portals
+    if (options?.destinationLevelId !== undefined) {
+      this.destinationLevelId = options.destinationLevelId;
     }
   }
 
@@ -331,8 +348,15 @@ export class Portal {
     const radii = this.sparkData.radii;
     const spinSpeeds = this.sparkData.spinSpeeds;
 
+    // Scale spawn rate based on portal size (performance optimization)
+    // Shrunk portals spawn fewer particles
+    const scaleMultiplier = this.expansionEnabled 
+      ? Math.max(PARTICLE_SCALE_MIN, this.currentScale) 
+      : 1;
+    const effectiveSpawnRate = SPARK_SPAWN_RATE * scaleMultiplier;
+
     // Spawn new particles
-    this.sparkSpawnAccum += SPARK_SPAWN_RATE * dt;
+    this.sparkSpawnAccum += effectiveSpawnRate * dt;
     let deadIndex = 0;
     
     while (this.sparkSpawnAccum >= 1) {
@@ -405,7 +429,7 @@ export class Portal {
         
         // Size: fade out as they move away (scale with portal)
         const fadeOut = 1 - lifeRatio;
-        sizes[i] = SPARK_SIZE_START * fadeOut * fadeOut; // Full size, only fade with age
+        sizes[i] = SPARK_SIZE_START * fadeOut * fadeOut;
       } else {
         // Dead particle - hide it
         sizes[i] = 0;
@@ -678,5 +702,101 @@ export class Portal {
    */
   isFullyExpanded(): boolean {
     return !this.expansionEnabled || this.currentScale > 0.9;
+  }
+
+  /**
+   * Check if portal should render its view (performance optimization)
+   * Skip rendering for very small/distant portals
+   */
+  shouldRenderView(): boolean {
+    // Always render if expansion is disabled
+    if (!this.expansionEnabled) return true;
+    // Skip rendering if portal is too small to see detail
+    return this.currentScale >= RENDER_SKIP_SCALE;
+  }
+
+  /**
+   * Get current scale (for debugging/HUD)
+   */
+  getCurrentScale(): number {
+    return this.currentScale;
+  }
+
+  /**
+   * Set render target resolution (for adaptive quality)
+   * Only resizes if the resolution actually changed
+   */
+  setRenderResolution(resolution: number): void {
+    if (this.currentResolution === resolution) return;
+    
+    this.currentResolution = resolution;
+    
+    // Dispose old render target
+    this.renderTarget.dispose();
+    
+    // Create new render target at new resolution
+    this.renderTarget = new THREE.WebGLRenderTarget(resolution, resolution, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: THREE.UnsignedByteType,
+    });
+    this.renderTarget.texture.colorSpace = THREE.SRGBColorSpace;
+    
+    // Update material reference
+    this.material.uniforms.portalTexture.value = this.renderTarget.texture;
+  }
+
+  /**
+   * Get current render resolution
+   */
+  getRenderResolution(): number {
+    return this.currentResolution;
+  }
+
+  /**
+   * Set spark particle density (for LOD when viewed through portals)
+   * Immediately applies to the size buffer for current frame rendering
+   * @param density 1.0 = full particles, 0.25 = 25% of particles
+   */
+  setSparkDensity(density: number): void {
+    const newDensity = Math.max(0, Math.min(1, density));
+    
+    if (!this.sparkData || !this.sparkSystem) return;
+    
+    const sizes = this.sparkData.sizes;
+    
+    // Reducing density - cache original sizes first
+    if (newDensity < 1.0 && this.sparkDensity === 1.0) {
+      // Cache current sizes before modifying
+      if (!this.cachedSizes) {
+        this.cachedSizes = new Float32Array(sizes.length);
+      }
+      this.cachedSizes.set(sizes);
+      
+      // Apply reduced density - hide some particles
+      const step = Math.ceil(1 / newDensity);
+      for (let i = 0; i < sizes.length; i++) {
+        if ((i % step) !== 0) {
+          sizes[i] = 0;
+        }
+      }
+    }
+    // Restoring to full density - restore from cache
+    else if (newDensity === 1.0 && this.sparkDensity < 1.0 && this.cachedSizes) {
+      sizes.set(this.cachedSizes);
+    }
+    
+    this.sparkDensity = newDensity;
+    
+    // Mark for GPU upload
+    (this.sparkSystem.geometry.attributes.size as THREE.BufferAttribute).needsUpdate = true;
+  }
+
+  /**
+   * Get current spark density
+   */
+  getSparkDensity(): number {
+    return this.sparkDensity;
   }
 }

@@ -16,13 +16,13 @@ export class Level2 extends LevelChunk {
     // Ground - reddish tint to distinguish from Level 1
     this.createGround(scene, world, 100, 0x443333);
 
-    // === Entry Portal from Level 1 ===
+    // === Entry Portal from Hub (Level 0) ===
     this.addPortal(
       scene, world,
       new THREE.Vector3(0, 2, 20),
       new THREE.Euler(0, Math.PI, 0), // Facing -Z (into level)
       0x00ff00,
-      { enableLightning: true, enableExpansion: true }
+      { destinationLevelId: 0 }
     );
 
     // Entry platform
@@ -40,7 +40,8 @@ export class Level2 extends LevelChunk {
       scene, world,
       new THREE.Vector3(-15, 2, 0),
       new THREE.Euler(0, Math.PI / 2, 0), // Facing +X
-      0xff8800
+      0xff8800,
+      { enableExpansion: false }
     );
 
     // Right portal (orange)
@@ -48,7 +49,8 @@ export class Level2 extends LevelChunk {
       scene, world,
       new THREE.Vector3(15, 2, 0),
       new THREE.Euler(0, -Math.PI / 2, 0), // Facing -X
-      0xff8800
+      0xff8800,
+      { enableExpansion: false }
     );
 
     portalLeft.linkTo(portalRight);
@@ -65,7 +67,8 @@ export class Level2 extends LevelChunk {
       scene, world,
       new THREE.Vector3(8, 0.05, -10),
       new THREE.Euler(-Math.PI / 2, 0, 0), // Facing up
-      0x8800ff
+      0x8800ff,
+      { enableExpansion: false }
     );
 
     // Wall portal (purple) - you fly out
@@ -73,7 +76,8 @@ export class Level2 extends LevelChunk {
       scene, world,
       new THREE.Vector3(-8, 3, -15),
       new THREE.Euler(0, Math.PI / 4, 0),
-      0x8800ff
+      0x8800ff,
+      { enableExpansion: false }
     );
 
     portalFloor.linkTo(portalWall);
@@ -112,13 +116,13 @@ export class Level2 extends LevelChunk {
     this.createBox(scene, world, new THREE.Vector3(2.5, 2.5, -25), new THREE.Vector3(0.5, 5, 0.5), 0x555555);
     this.createBox(scene, world, new THREE.Vector3(0, 5.5, -25), new THREE.Vector3(6, 0.5, 0.5), 0x555555);
 
-    // Exit portal (green)
+    // Exit portal (green) - to Level 3
     this.addPortal(
       scene, world,
       new THREE.Vector3(0, 2, -25),
       new THREE.Euler(0, 0, 0),
       0x00ff00,
-      { enableLightning: true, enableExpansion: true }
+      { destinationLevelId: 2 }
     );
   }
 }

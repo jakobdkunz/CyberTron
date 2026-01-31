@@ -1,12 +1,20 @@
 import * as THREE from 'three';
 import { Portal } from '../entities/Portal';
 
+// Adaptive resolution thresholds
+const RES_HIGH = 1024;    // 2 or fewer portals
+const RES_MEDIUM = 512;   // 3-5 portals
+const RES_LOW = 256;      // 6+ portals
+
 /**
  * PortalRenderer - Handles rendering portal views to render targets
+ * Features frustum culling and adaptive resolution
  */
 export class PortalRenderer {
   private renderer: THREE.WebGLRenderer;
   private mainCamera: THREE.PerspectiveCamera;
+  private frustum = new THREE.Frustum();
+  private projScreenMatrix = new THREE.Matrix4();
 
   constructor(renderer: THREE.WebGLRenderer, mainCamera: THREE.PerspectiveCamera) {
     this.renderer = renderer;
@@ -14,10 +22,52 @@ export class PortalRenderer {
   }
 
   /**
-   * Render a portal's view into its render target
+   * Check if a portal is visible in the camera's frustum
    */
-  renderPortal(portal: Portal, scene: THREE.Scene): void {
+  private isPortalVisible(portal: Portal): boolean {
+    // Update frustum from camera
+    this.mainCamera.updateMatrixWorld();
+    this.projScreenMatrix.multiplyMatrices(
+      this.mainCamera.projectionMatrix,
+      this.mainCamera.matrixWorldInverse
+    );
+    this.frustum.setFromProjectionMatrix(this.projScreenMatrix);
+
+    // Check if portal center is in frustum (with some padding for portal radius)
+    const portalPos = portal.mesh.position;
+    const portalRadius = 2.5; // Slightly larger than actual radius for safety
+    
+    // Create a sphere around the portal for frustum test
+    const sphere = new THREE.Sphere(portalPos, portalRadius);
+    return this.frustum.intersectsSphere(sphere);
+  }
+
+  /**
+   * Get appropriate resolution based on number of visible portals
+   */
+  private getAdaptiveResolution(visibleCount: number): number {
+    if (visibleCount <= 2) return RES_HIGH;
+    if (visibleCount <= 5) return RES_MEDIUM;
+    return RES_LOW;
+  }
+
+  /**
+   * Render a portal's view into its render target
+   * @param portal The portal to render
+   * @param scene The scene to render
+   * @param resolution Optional resolution override (for adaptive quality)
+   * @param allPortals All portals to hide during render (prevents seeing portals through portals)
+   */
+  renderPortal(portal: Portal, scene: THREE.Scene, resolution?: number, allPortals?: Portal[]): void {
     if (!portal.destination) return;
+    
+    // Skip rendering for shrunk/distant portals (performance optimization)
+    if (!portal.shouldRenderView()) return;
+
+    // Apply resolution if specified
+    if (resolution !== undefined) {
+      portal.setRenderResolution(resolution);
+    }
 
     const dest = portal.destination;
     const portalCam = portal.camera;
@@ -72,28 +122,24 @@ export class PortalRenderer {
     // Oblique near-plane clipping
     this.applyObliqueClipping(portalCam, dstPos, dstQuat);
 
-    // Hide both portals and their spark systems during render
-    portal.mesh.visible = false;
-    portal.border.visible = false;
-    dest.mesh.visible = false;
-    dest.border.visible = false;
-    const srcSparks = portal.getSparkSystem();
-    const dstSparks = dest.getSparkSystem();
-    if (srcSparks) srcSparks.visible = false;
-    if (dstSparks) dstSparks.visible = false;
+    // Hide ALL portal surfaces during render (no recursive portal views)
+    const hiddenPortals: Portal[] = allPortals || [portal, dest];
+    
+    for (const p of hiddenPortals) {
+      p.mesh.visible = false;
+      p.border.visible = false;
+    }
 
     // Render to portal's render target
     this.renderer.setRenderTarget(portal.renderTarget);
     this.renderer.clear(true, true, true);
     this.renderer.render(scene, portalCam);
 
-    // Restore visibility
-    portal.mesh.visible = true;
-    portal.border.visible = true;
-    dest.mesh.visible = true;
-    dest.border.visible = true;
-    if (srcSparks) srcSparks.visible = true;
-    if (dstSparks) dstSparks.visible = true;
+    // Restore visibility for all portals
+    for (const p of hiddenPortals) {
+      p.mesh.visible = true;
+      p.border.visible = true;
+    }
 
     // Update texture reference
     portal.material.uniforms.portalTexture.value = portal.renderTarget.texture;
@@ -136,12 +182,50 @@ export class PortalRenderer {
   }
 
   /**
-   * Render all portals in a list
+   * Render all portals in a list with frustum culling and adaptive resolution
    */
   renderAll(portals: Portal[], scene: THREE.Scene): void {
+    // First pass: determine which portals are visible and should render
+    const visiblePortals: Portal[] = [];
+    
     for (const portal of portals) {
-      this.renderPortal(portal, scene);
+      // Skip if no destination or expansion not ready
+      if (!portal.destination || !portal.shouldRenderView()) continue;
+      
+      // Frustum culling - skip portals not visible to camera
+      if (!this.isPortalVisible(portal)) continue;
+      
+      visiblePortals.push(portal);
     }
+
+    // Determine adaptive resolution based on visible count
+    const resolution = this.getAdaptiveResolution(visiblePortals.length);
+
+    // Second pass: render visible portals at appropriate resolution
+    // Pass all portals so they can be hidden during render (no portal-through-portal)
+    for (const portal of visiblePortals) {
+      this.renderPortal(portal, scene, resolution, portals);
+    }
+  }
+
+  /**
+   * Get the number of portals that would be rendered (for stats)
+   */
+  getVisiblePortalCount(portals: Portal[]): number {
+    let count = 0;
+    for (const portal of portals) {
+      if (!portal.destination || !portal.shouldRenderView()) continue;
+      if (!this.isPortalVisible(portal)) continue;
+      count++;
+    }
+    return count;
+  }
+
+  /**
+   * Get current adaptive resolution that would be used
+   */
+  getCurrentResolution(visibleCount: number): number {
+    return this.getAdaptiveResolution(visibleCount);
   }
 
   /**

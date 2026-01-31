@@ -3,9 +3,11 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { LevelChunk } from './LevelChunk';
 
 /**
- * Level 1 - Testing Ground A
- * Flat area for portal mechanics testing
- * Player spawns here, exit portal leads to Level 2
+ * Level 1 - Hub / Spawn Area
+ * Central hub with portals to different game areas:
+ * - Testing Area (Level 1) - Green portal on the right
+ * - Main Campaign (Level 10) - Blue portal on the left
+ * - Portal Stress Test (Level 5) - Orange portal in the center back
  */
 export class Level1 extends LevelChunk {
   constructor() {
@@ -16,7 +18,7 @@ export class Level1 extends LevelChunk {
     // Ground - dark gray
     this.createGround(scene, world, 100, 0x333333);
 
-    // === Portal Test Area (left side) ===
+    // === Portal Test Area (left side of spawn) ===
     
     // Blue cube under Portal B - demonstrates portal rendering
     this.createBox(
@@ -31,7 +33,8 @@ export class Level1 extends LevelChunk {
       scene, world,
       new THREE.Vector3(-10, 6, -8),
       new THREE.Euler(Math.PI / 2, 0, 0),
-      0xff00ff
+      0xff00ff,
+      { enableExpansion: false } // Always visible for testing
     );
 
     // Portal A: Near spawn (cyan) - within-level portal pair with B
@@ -39,7 +42,8 @@ export class Level1 extends LevelChunk {
       scene, world,
       new THREE.Vector3(-5, 2, 0),
       new THREE.Euler(0, Math.PI / 4, 0),
-      0x00ffff
+      0x00ffff,
+      { enableExpansion: false } // Always visible for testing
     );
 
     // Link A and B as a within-level pair
@@ -57,52 +61,142 @@ export class Level1 extends LevelChunk {
     );
 
     // Some pillars around spawn
-    this.createCylinder(scene, world, new THREE.Vector3(5, 2, -5), 0.5, 4, 0x666666);
-    this.createCylinder(scene, world, new THREE.Vector3(-5, 2, -5), 0.5, 4, 0x666666);
+    this.createCylinder(scene, world, new THREE.Vector3(8, 2, -5), 0.5, 4, 0x666666);
+    this.createCylinder(scene, world, new THREE.Vector3(-8, 2, -5), 0.5, 4, 0x666666);
 
-    // === Exit Portal to Level 2 (forward direction) ===
+    // === Testing Area Portal (right gateway) - Green ===
     
-    // Gateway structure
+    // Right gateway structure
     this.createBox(
       scene, world,
-      new THREE.Vector3(0, 2.5, -20),
+      new THREE.Vector3(3, 2.5, -20),
       new THREE.Vector3(0.5, 5, 0.5),
       0x555555
     );
     this.createBox(
       scene, world,
-      new THREE.Vector3(5, 2.5, -20),
+      new THREE.Vector3(8, 2.5, -20),
       new THREE.Vector3(0.5, 5, 0.5),
       0x555555
     );
     this.createBox(
       scene, world,
-      new THREE.Vector3(2.5, 5.5, -20),
+      new THREE.Vector3(5.5, 5.5, -20),
       new THREE.Vector3(6, 0.5, 0.5),
       0x555555
     );
 
-    // Exit portal (green) - leads to Level 2
+    // Testing area portal (green) - leads to Level 1
     this.addPortal(
       scene, world,
-      new THREE.Vector3(2.5, 2, -20),
+      new THREE.Vector3(5.5, 2, -20),
       new THREE.Euler(0, 0, 0), // Facing player (toward +Z)
       0x00ff00,
-      { enableLightning: true, enableExpansion: true }
+      { destinationLevelId: 1 }
     );
 
-    // Sign post
+    // Sign: "TESTING"
     this.createBox(
       scene, world,
-      new THREE.Vector3(7, 1.5, -20),
+      new THREE.Vector3(10, 1.5, -20),
       new THREE.Vector3(0.2, 3, 0.2),
       0x8B4513
     );
     this.createBox(
       scene, world,
-      new THREE.Vector3(7, 2.5, -20),
-      new THREE.Vector3(2, 1, 0.1),
+      new THREE.Vector3(10, 2.5, -20),
+      new THREE.Vector3(2.5, 1, 0.1),
       0x228B22
+    );
+
+    // === Main Campaign Portal (left gateway) - Blue ===
+    
+    // Left gateway structure
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(-8, 2.5, -20),
+      new THREE.Vector3(0.5, 5, 0.5),
+      0x555555
+    );
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(-3, 2.5, -20),
+      new THREE.Vector3(0.5, 5, 0.5),
+      0x555555
+    );
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(-5.5, 5.5, -20),
+      new THREE.Vector3(6, 0.5, 0.5),
+      0x555555
+    );
+
+    // Main campaign portal (blue) - leads to Level 10
+    this.addPortal(
+      scene, world,
+      new THREE.Vector3(-5.5, 2, -20),
+      new THREE.Euler(0, 0, 0), // Facing player (toward +Z)
+      0x4488ff,
+      { destinationLevelId: 10 }
+    );
+
+    // Sign: "CAMPAIGN"
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(-10.5, 1.5, -20),
+      new THREE.Vector3(0.2, 3, 0.2),
+      0x8B4513
+    );
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(-10.5, 2.5, -20),
+      new THREE.Vector3(2.5, 1, 0.1),
+      0x4488ff
+    );
+
+    // === Portal Stress Test (center back gateway) - Orange ===
+    
+    // Center gateway structure (further back)
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(-2.5, 2.5, -35),
+      new THREE.Vector3(0.5, 5, 0.5),
+      0x664422
+    );
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(2.5, 2.5, -35),
+      new THREE.Vector3(0.5, 5, 0.5),
+      0x664422
+    );
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(0, 5.5, -35),
+      new THREE.Vector3(6, 0.5, 0.5),
+      0x664422
+    );
+
+    // Stress test portal (orange) - leads to Level 5
+    this.addPortal(
+      scene, world,
+      new THREE.Vector3(0, 2, -35),
+      new THREE.Euler(0, 0, 0),
+      0xff8800,
+      { destinationLevelId: 5 }
+    );
+
+    // Sign: "STRESS TEST"
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(5, 1.5, -35),
+      new THREE.Vector3(0.2, 3, 0.2),
+      0x8B4513
+    );
+    this.createBox(
+      scene, world,
+      new THREE.Vector3(5, 2.5, -35),
+      new THREE.Vector3(3, 1, 0.1),
+      0xff8800
     );
   }
 }

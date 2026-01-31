@@ -103,6 +103,7 @@ export abstract class LevelChunk {
 
   /**
    * Helper to create and track a portal with physics collider
+   * @param destinationLevelId - For cross-level portals, specify the target level ID
    */
   protected addPortal(
     scene: THREE.Scene,
@@ -117,6 +118,19 @@ export abstract class LevelChunk {
     portal.createCollider(world); // Create physics collision for border
     this.portals.push(portal);
     return portal;
+  }
+
+  /**
+   * Get all destination level IDs that this level's portals connect to
+   */
+  getLinkedLevelIds(): number[] {
+    const linkedIds = new Set<number>();
+    for (const portal of this.portals) {
+      if (portal.destinationLevelId !== null) {
+        linkedIds.add(portal.destinationLevelId);
+      }
+    }
+    return Array.from(linkedIds);
   }
 
   /**
