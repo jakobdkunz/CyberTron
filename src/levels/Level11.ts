@@ -63,6 +63,7 @@ export class Level11 extends LevelChunk {
     this.deathPlane = {
       fadeStartY: -10,  // Start fading when player falls 10 units below floor
       fadeEndY: -45,    // Teleport at 45 units down (just above pit bottom at -50)
+      respawnLevelId: 2,  // Respawn in Level 2
       respawnPosition: {
         x: level2OriginX,          // Level 2's X origin
         y: PLAYER_HEIGHT,          // Standing height
