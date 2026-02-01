@@ -9,14 +9,14 @@ import { LevelChunk } from './LevelChunk';
  */
 export class Level10 extends LevelChunk {
   constructor() {
-    super(10); // Level ID 10 - Main campaign starts here
+    super(99); // Level ID 99 (Campaign - moved out of the way)
   }
 
   protected build(scene: THREE.Scene, world: RAPIER.World): void {
     // Ground - bluish tint for campaign aesthetic
     this.createGround(scene, world, 150, 0x222244);
 
-    // === Entry Portal from Hub (Level 0) ===
+    // === Entry Portal from Hub (Level 1) ===
     
     // Entry gateway structure
     this.createBox(
@@ -44,7 +44,7 @@ export class Level10 extends LevelChunk {
       new THREE.Vector3(0, 2, 15),
       new THREE.Euler(0, Math.PI, 0), // Facing into level (-Z)
       0x4488ff,
-      { destinationLevelId: 0 }
+      { destinationLevelId: 1 }
     );
 
     // Entry platform
@@ -179,7 +179,7 @@ export class Level10 extends LevelChunk {
       new THREE.Vector3(0, 4, -50),
       new THREE.Euler(0, 0, 0),
       0x00ff00,
-      { destinationLevelId: 0 }
+      { destinationLevelId: 1 }
     );
 
     // "Coming Soon" sign (visual only)

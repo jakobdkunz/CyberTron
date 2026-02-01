@@ -24,8 +24,21 @@ export interface GameContext {
 }
 
 export const PLAYER_HEIGHT = 1.8;
-export const PLAYER_RADIUS = 0.4;
+export const PLAYER_RADIUS = 0.5;
 export const JUMP_FORCE = 8;
 export const GRAVITY = 20;
 export const PORTAL_RES = 512;
 export const LEVEL_SPACING = 1000;
+
+/**
+ * Death plane configuration for a level
+ * When player falls below fadeStartY, screen starts fading to black.
+ * When player hits fadeEndY, they're teleported to respawn position.
+ */
+export interface DeathPlaneConfig {
+  fadeStartY: number;           // Y position where fade begins
+  fadeEndY: number;             // Y position where teleport occurs (100% black)
+  respawnLevelId: number;       // Level ID to respawn in (updates currentLevelId)
+  respawnPosition: { x: number; y: number; z: number };  // Position to teleport player to
+  respawnYaw: number;           // Yaw rotation (radians) for player facing direction
+}

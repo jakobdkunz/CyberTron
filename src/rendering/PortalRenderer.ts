@@ -33,9 +33,11 @@ export class PortalRenderer {
     );
     this.frustum.setFromProjectionMatrix(this.projScreenMatrix);
 
-    // Check if portal center is in frustum (with some padding for portal radius)
+    // Check if portal center is in frustum (with padding for portal radius + particle extent)
+    // Particles emanate outward from the ring for ~1.6s at ~1.5 units/sec = max ~2.4 units
+    // Use portal's actual radius + 4 units margin to match particle bounding sphere
     const portalPos = portal.mesh.position;
-    const portalRadius = 2.5; // Slightly larger than actual radius for safety
+    const portalRadius = portal.radius + 4;
     
     // Create a sphere around the portal for frustum test
     const sphere = new THREE.Sphere(portalPos, portalRadius);
@@ -120,8 +122,17 @@ export class PortalRenderer {
     portalCam.updateProjectionMatrix();
     portalCam.updateMatrixWorld(true);
 
-    // Oblique near-plane clipping
-    this.applyObliqueClipping(portalCam, dstPos, dstQuat);
+    // Calculate distance from main camera to source portal plane
+    const srcNormal = new THREE.Vector3(0, 0, 1).applyQuaternion(srcQuat);
+    const camToSrcPortal = srcPos.clone().sub(this.mainCamera.position);
+    const distToSrcPortal = Math.abs(camToSrcPortal.dot(srcNormal));
+    
+    // Only apply oblique clipping if camera is far enough from the portal
+    // Oblique clipping compresses depth range and causes severe precision issues
+    // (wireframe artifacts, see-through geometry) when close or at angles
+    if (distToSrcPortal > 3.0) {
+      this.applyObliqueClipping(portalCam, dstPos, dstQuat);
+    }
 
     const allPortalsList: Portal[] = allPortals || [portal, dest];
     
@@ -170,6 +181,8 @@ export class PortalRenderer {
 
   /**
    * Apply oblique near-plane clipping to prevent seeing behind the portal
+   * Note: Only call this when camera is sufficiently far from the portal,
+   * as oblique clipping causes severe depth precision issues when close.
    */
   private applyObliqueClipping(
     cam: THREE.PerspectiveCamera,
@@ -212,6 +225,7 @@ export class PortalRenderer {
    * 
    * @param portals All portals to consider
    * @param scene The scene to render
+   * @param currentLevelId The player's current level (for filtering visible portal count)
    * @param onBeforePortalRender Optional callback before each portal render (for level culling)
    *        Called with destination level ID so caller can show only that level
    * @param onAfterAllPortals Optional callback after all portal renders complete
@@ -219,6 +233,7 @@ export class PortalRenderer {
   renderAll(
     portals: Portal[], 
     scene: THREE.Scene,
+    currentLevelId: number,
     onBeforePortalRender?: (destLevelId: number) => void,
     onAfterAllPortals?: () => void
   ): void {
@@ -228,6 +243,11 @@ export class PortalRenderer {
     for (const portal of portals) {
       // Skip if no destination or expansion not ready
       if (!portal.destination || !portal.shouldRenderView()) continue;
+      
+      // Only render portals from the current level
+      // (portals from other levels would be visible through other portals, 
+      // but those are handled by the destination level rendering)
+      if (portal.levelId !== currentLevelId) continue;
       
       // Frustum culling - skip portals not visible to camera
       if (!this.isPortalVisible(portal)) continue;
@@ -272,11 +292,14 @@ export class PortalRenderer {
 
   /**
    * Get the number of portals that would be rendered (for stats)
+   * @param portals All portals
+   * @param currentLevelId The player's current level (only count portals from this level)
    */
-  getVisiblePortalCount(portals: Portal[]): number {
+  getVisiblePortalCount(portals: Portal[], currentLevelId: number): number {
     let count = 0;
     for (const portal of portals) {
       if (!portal.destination || !portal.shouldRenderView()) continue;
+      if (portal.levelId !== currentLevelId) continue;
       if (!this.isPortalVisible(portal)) continue;
       count++;
     }

@@ -6,8 +6,10 @@ import { Player } from '../entities/Player';
 import { Portal } from '../entities/Portal';
 import { PortalRenderer } from '../rendering/PortalRenderer';
 import { GrappleSystem } from '../systems/GrappleSystem';
-import { Level5 } from '../levels/Level5';
-import { GRAVITY, PLAYER_HEIGHT } from '../types';
+import { Level0 } from '../levels/Level0';
+import { Level2 } from '../levels/Level2';
+import { Level3 } from '../levels/Level3';
+import { GRAVITY, PLAYER_HEIGHT, LEVEL_SPACING } from '../types';
 import { ditherVertexShader, ditherFragmentShader } from '../rendering/shaders';
 
 /**
@@ -26,16 +28,38 @@ export class Game {
   grappleSystem: GrappleSystem;
   
   private hud: HTMLElement;
-  private doubleJumpIndicator: HTMLElement;
+  private reticleIndicators: HTMLElement;
+  private slowdownBar: HTMLElement;
+  private slowdownBarFill: HTMLElement;
   private grappleIndicator: HTMLElement;
   private slowdownOverlay: HTMLElement;
+  private tutorialText: HTMLElement;
+  private deathFadeOverlay: HTMLElement;
+  private signpostMessage: HTMLElement;
+  private currentSignpostMessage: string | null = null; // Currently displayed signpost message
+  private hasPlayerMoved = false; // Track if player has ever moved (for tutorial)
+  private hasPlayerGrappled = false; // Track if player has ever grappled (for L11 tutorial)
+  private shownGrappleTutorial = false; // Track if we've shown the grapple tutorial
+  private shownSlowdownTutorial = false; // Track if we've shown the slowdown tutorial (L3 halfway)
+  private slowdownTutorialActive = false; // Track if slowdown tutorial is currently visible
+  private shownDoubleJumpTutorial = false; // Track if we've completed the double jump tutorial (L2)
+  private doubleJumpTutorialActive = false; // Track if double jump tutorial is currently visible
+  private prevCanDoubleJump = true; // Track previous frame's double jump state for detection
   private running = false;
   private wasLeftMouseDown = false; // Track previous frame state for grapple
   
+  // Death plane fade-in state
+  private deathFadeInProgress = false;
+  private deathFadeInAlpha = 1.0; // Current fade alpha during fade-in (1 = black, 0 = clear)
+  private readonly DEATH_FADE_IN_SPEED = 2.0; // Fade in over ~0.5 seconds
+  
   // Slowdown mechanic
   private isSlowdown = false;
-  private readonly SLOWDOWN_FACTOR = 0.3; // Game runs at 30% speed
+  private readonly SLOWDOWN_FACTOR = 0.5; // Game runs at 50% speed
   private readonly SLOWDOWN_RANGE_MULTIPLIER = 1.5; // 50% extended grapple range
+  private readonly SLOWDOWN_MAX_CAPACITY = 2.5; // Maximum slowdown duration in seconds
+  private readonly SLOWDOWN_RECHARGE_RATE = 1.2; // Recharge rate when not using slowdown (faster than burn rate of 1.0)
+  private slowdownCapacity = 2.5; // Current slowdown capacity (starts full)
 
   // FPS tracking
   private lastFrameTime = performance.now();
@@ -64,7 +88,7 @@ export class Game {
     { label: '1.5x', scale: 1.5 },
     { label: 'Native', scale: -1 }, // -1 means use devicePixelRatio
   ];
-  private resolutionIndex = 2; // Default to 1x
+  private resolutionIndex = 3; // Default to 1.5x
 
   // Post-processing for dithering (reduces color banding)
   private mainRenderTarget: THREE.WebGLRenderTarget = null!;
@@ -84,9 +108,14 @@ export class Game {
     this.portalRenderer = null!;
     this.grappleSystem = null!;
     this.hud = null!;
-    this.doubleJumpIndicator = null!;
+    this.reticleIndicators = null!;
+    this.slowdownBar = null!;
+    this.slowdownBarFill = null!;
     this.grappleIndicator = null!;
     this.slowdownOverlay = null!;
+    this.tutorialText = null!;
+    this.deathFadeOverlay = null!;
+    this.signpostMessage = null!;
   }
 
   async init(): Promise<void> {
@@ -99,10 +128,12 @@ export class Game {
     this.scene.background = new THREE.Color(0x111111);
 
     // Create camera
+    // Near clip plane must be <= character controller skin width (0.01)
+    // to prevent seeing through geometry when close to surfaces
     this.camera = new THREE.PerspectiveCamera(
       75,
       window.innerWidth / window.innerHeight,
-      0.1,
+      0.01,
       1000
     );
 
@@ -112,6 +143,8 @@ export class Game {
     this.renderer.setPixelRatio(1);
     this.renderer.shadowMap.enabled = true;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    // Disable auto-reset so we can accumulate stats across all render calls per frame
+    this.renderer.info.autoReset = false;
     document.getElementById('app')?.appendChild(this.renderer.domElement);
 
     // Setup post-processing for dithering (reduces color banding on gradients)
@@ -119,9 +152,14 @@ export class Game {
 
     // Get HUD elements
     this.hud = document.getElementById('hud')!;
-    this.doubleJumpIndicator = document.getElementById('double-jump-indicator')!;
+    this.reticleIndicators = document.getElementById('reticle-indicators')!;
+    this.slowdownBar = document.getElementById('slowdown-bar')!;
+    this.slowdownBarFill = document.getElementById('slowdown-bar-fill')!;
     this.grappleIndicator = document.getElementById('grapple-indicator')!;
     this.slowdownOverlay = document.getElementById('slowdown-overlay')!;
+    this.tutorialText = document.getElementById('tutorial-text')!;
+    this.deathFadeOverlay = document.getElementById('death-fade-overlay')!;
+    this.signpostMessage = document.getElementById('signpost-message')!;
 
     // Setup input
     this.input = new InputManager();
@@ -130,8 +168,11 @@ export class Game {
     // Setup global lights
     this.setupLights();
 
-    // Create player
-    const startPos = new THREE.Vector3(0, PLAYER_HEIGHT, 5);
+    // Create player - spawn in hallway facing the Level 2 portal
+    // Level 1's origin is at (1 * LEVEL_SPACING, 0, 0)
+    // Body Y = PLAYER_HEIGHT / 2 puts feet on floor (Y = 0), camera at PLAYER_HEIGHT
+    const level1OriginX = 1 * LEVEL_SPACING;
+    const startPos = new THREE.Vector3(level1OriginX, PLAYER_HEIGHT / 2, 18);
     this.player = new Player(this.world, this.camera, this.input, startPos);
 
     // Create portal renderer
@@ -142,27 +183,31 @@ export class Game {
 
     // Create level manager and load initial level + adjacent
     this.levelManager = new LevelManager(this.scene, this.world);
-    await this.levelManager.loadLevel(0);
-    await this.levelManager.ensureAdjacentLevelsLoaded(0);
+    await this.levelManager.loadLevel(1);
+    await this.levelManager.ensureAdjacentLevelsLoaded(1);
     this.levelManager.processPendingLevelChanges(); // Process immediately at init
-    this.player.currentLevelId = 0;
+    this.player.currentLevelId = 1;
+
+    // Apply initial resolution scale to newly loaded levels
+    // This ensures LineMaterial gets the correct render resolution
+    this.applyResolutionScale();
 
     // Handle window resize
     window.addEventListener('resize', () => this.onResize());
+
+    // Start with black screen that fades in (same effect as respawn)
+    this.deathFadeOverlay.style.opacity = '1';
+    this.deathFadeInProgress = true;
+    this.deathFadeInAlpha = 1.0;
 
     this.running = true;
     this.animate();
   }
 
   private setupLights(): void {
+    // Global ambient light only - each level controls its own directional/point lights
     const ambient = new THREE.AmbientLight(0xffffff, 0.5);
     this.scene.add(ambient);
-
-    const sun = new THREE.DirectionalLight(0xffffff, 1.0);
-    sun.position.set(10, 20, 10);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    this.scene.add(sun);
   }
 
   /**
@@ -242,11 +287,9 @@ export class Game {
     this.mainRenderTarget.setSize(renderWidth, renderHeight);
     this.ditherMaterial.uniforms.resolution.value.set(renderWidth, renderHeight);
     
-    // Update Level5's LineMaterial resolution (for Tron block edges)
-    const level5 = this.levelManager.getLevel<Level5>(5);
-    if (level5) {
-      level5.onResize(renderWidth, renderHeight);
-    }
+    // Update LineMaterial resolution for all loaded levels
+    // LineMaterial requires screen resolution for proper line width calculation
+    this.levelManager.onResize(renderWidth, renderHeight);
   }
 
   /**
@@ -260,6 +303,9 @@ export class Game {
   private animate = (): void => {
     if (!this.running) return;
     requestAnimationFrame(this.animate);
+
+    // Reset render stats for this frame (accumulates across all render calls)
+    this.renderer.info.reset();
 
     // FPS calculation
     const now = performance.now();
@@ -299,12 +345,52 @@ export class Game {
     const frameStart = performance.now();
     let t0: number;
 
-    // Handle slowdown (Shift key)
-    this.isSlowdown = this.input.isKeyDown('ShiftLeft') || this.input.isKeyDown('ShiftRight');
+    // Check for first player movement (tutorial)
+    if (!this.hasPlayerMoved) {
+      const isMoving = this.input.isKeyDown('KeyW') || 
+                       this.input.isKeyDown('KeyA') || 
+                       this.input.isKeyDown('KeyS') || 
+                       this.input.isKeyDown('KeyD');
+      if (isMoving) {
+        this.hasPlayerMoved = true;
+        // Turn green, then fade out
+        this.tutorialText.classList.add('success');
+        setTimeout(() => {
+          this.tutorialText.classList.remove('visible');
+        }, 300);
+      }
+    }
+
+    // Handle slowdown (Shift key) with capacity system
+    const wantsSlowdown = this.input.isKeyDown('ShiftLeft') || this.input.isKeyDown('ShiftRight');
+    
+    // Can only use slowdown if we have capacity
+    this.isSlowdown = wantsSlowdown && this.slowdownCapacity > 0;
+    
     if (this.isSlowdown) {
+      // Consume capacity (1 second of capacity per real second of slowdown)
+      this.slowdownCapacity -= frameDelta / 1000;
+      if (this.slowdownCapacity < 0) this.slowdownCapacity = 0;
+      
       this.slowdownOverlay.classList.add('active');
       this.input.setSensitivityMultiplier(0.4); // Lower mouse sensitivity during slowdown
+      
+      // Complete slowdown tutorial if it's currently active
+      if (this.slowdownTutorialActive) {
+        this.slowdownTutorialActive = false;
+        this.shownSlowdownTutorial = true; // Only mark as completed when player actually uses SHIFT
+        this.tutorialText.classList.add('success');
+        setTimeout(() => {
+          this.tutorialText.classList.remove('visible');
+        }, 300);
+      }
     } else {
+      // Recharge capacity when not using slowdown
+      this.slowdownCapacity += (frameDelta / 1000) * this.SLOWDOWN_RECHARGE_RATE;
+      if (this.slowdownCapacity > this.SLOWDOWN_MAX_CAPACITY) {
+        this.slowdownCapacity = this.SLOWDOWN_MAX_CAPACITY;
+      }
+      
       this.slowdownOverlay.classList.remove('active');
       this.input.setSensitivityMultiplier(1.0);
     }
@@ -322,18 +408,18 @@ export class Game {
     // This prevents modifying physics world during step
     this.levelManager.processPendingLevelChanges();
 
-    // Level 5 portal stress test controls (must be after physics step)
-    if (this.player.currentLevelId === 5) {
-      const level5 = this.levelManager.getLevel<Level5>(5);
-      if (level5) {
+    // Level 0 portal stress test controls (must be after physics step)
+    if (this.player.currentLevelId === 0) {
+      const level0 = this.levelManager.getLevel<Level0>(0);
+      if (level0) {
         if (level5RemovePressed) {
-          level5.removePortalPair();
+          level0.removePortalPair();
         }
         if (level5AddPressed) {
-          level5.addPortalPair();
+          level0.addPortalPair();
         }
         if (level5ToggleShrinkPressed) {
-          level5.toggleProximityShrinking();
+          level0.toggleProximityShrinking();
         }
       }
     }
@@ -372,6 +458,9 @@ export class Game {
     // Update grapple visuals
     this.grappleSystem.update(this.player.position, this.camera);
 
+    // Check death plane (fade out / respawn)
+    this.checkDeathPlane(dt);
+
     // Update portal effects (lightning, expansion)
     t0 = performance.now();
     const allPortals = this.levelManager.getAllPortals();
@@ -386,16 +475,25 @@ export class Game {
     }
     this.perfStats.particles = performance.now() - t0;
 
-    // Update Level 5 animated blocks (if player is in Level 5)
-    if (this.player.currentLevelId === 5) {
-      const level5 = this.levelManager.getLevel<Level5>(5);
-      if (level5) {
-        level5.updateBlocks(dt);
+    // Update Level 0 animated blocks (if player is in Level 0)
+    if (this.player.currentLevelId === 0) {
+      const level0 = this.levelManager.getLevel<Level0>(0);
+      if (level0) {
+        level0.updateBlocks(dt);
       }
     }
 
     // Check portal crossings
     this.checkPortalCrossings();
+
+    // Check for double jump tutorial trigger in Level 2
+    this.checkDoubleJumpTutorial();
+
+    // Check for slowdown tutorial trigger in Level 3
+    this.checkSlowdownTutorial();
+
+    // Check for nearby signposts
+    this.checkSignposts();
 
     // Render portal views with level culling
     // Each portal only renders its destination level for GPU efficiency
@@ -403,6 +501,7 @@ export class Game {
     this.portalRenderer.renderAll(
       allPortals, 
       this.scene,
+      this.player.currentLevelId,
       // Before each portal render: show only the destination level
       (destLevelId: number) => {
         this.levelManager.showOnlyLevel(destLevelId, false); // Don't touch portal visibility (handled by renderPortal)
@@ -444,6 +543,15 @@ export class Game {
         const didFire = this.grappleSystem.fire(this.camera, portals, rangeMultiplier);
         
         if (didFire) {
+          // Complete grapple tutorial if shown
+          if (this.shownGrappleTutorial && !this.hasPlayerGrappled) {
+            this.hasPlayerGrappled = true;
+            this.tutorialText.classList.add('success');
+            setTimeout(() => {
+              this.tutorialText.classList.remove('visible');
+            }, 300);
+          }
+          
           // Start swing physics - transfers current velocity to swing system
           this.player.startSwinging();
           // Reset double jump when grapple connects
@@ -462,6 +570,78 @@ export class Game {
     }
     
     this.wasLeftMouseDown = isLeftMouseDown;
+  }
+
+  /**
+   * Check death plane and handle fade/respawn
+   * Returns true if player was respawned (to skip other updates)
+   */
+  private checkDeathPlane(dt: number): boolean {
+    // If we're fading in after respawn, continue the fade
+    if (this.deathFadeInProgress) {
+      this.deathFadeInAlpha -= this.DEATH_FADE_IN_SPEED * dt;
+      if (this.deathFadeInAlpha <= 0) {
+        this.deathFadeInAlpha = 0;
+        this.deathFadeInProgress = false;
+      }
+      this.deathFadeOverlay.style.opacity = this.deathFadeInAlpha.toString();
+      return false; // Don't respawn again, just fading in
+    }
+
+    // Get current level's death plane config
+    const currentLevel = this.levelManager.getLevel(this.player.currentLevelId);
+    if (!currentLevel) return false;
+    
+    const deathPlane = currentLevel.getDeathPlane();
+    if (!deathPlane) {
+      // No death plane for this level - ensure overlay is clear
+      this.deathFadeOverlay.style.opacity = '0';
+      return false;
+    }
+
+    const playerY = this.player.position.y;
+    const { fadeStartY, fadeEndY, respawnLevelId, respawnPosition, respawnYaw } = deathPlane;
+
+    // Check if player has hit the death threshold
+    if (playerY <= fadeEndY) {
+      // Respawn player
+      this.player.respawnAt(respawnPosition, respawnYaw);
+      
+      // Update current level if respawning to a different level
+      if (respawnLevelId !== this.player.currentLevelId) {
+        this.player.currentLevelId = respawnLevelId;
+        // Ensure the respawn level and its neighbors are loaded
+        this.levelManager.ensureAdjacentLevelsLoaded(respawnLevelId);
+        this.levelManager.processPendingLevelChanges();
+      }
+      
+      // Release grapple if active
+      if (this.grappleSystem.isActive()) {
+        this.player.stopSwinging();
+        this.grappleSystem.release();
+      }
+      
+      // Start fade-in effect (screen is 100% black, fade to clear)
+      this.deathFadeInProgress = true;
+      this.deathFadeInAlpha = 1.0;
+      this.deathFadeOverlay.style.opacity = '1';
+      
+      return true;
+    }
+
+    // Calculate fade amount based on Y position
+    if (playerY < fadeStartY) {
+      // Linear interpolation: fadeStartY = 0% opacity, fadeEndY = 100% opacity
+      const fadeRange = fadeStartY - fadeEndY;
+      const fadeAmount = (fadeStartY - playerY) / fadeRange;
+      const opacity = Math.min(1, Math.max(0, fadeAmount));
+      this.deathFadeOverlay.style.opacity = opacity.toString();
+    } else {
+      // Above fade start - no fade
+      this.deathFadeOverlay.style.opacity = '0';
+    }
+
+    return false;
   }
 
   private checkPortalCrossings(): void {
@@ -512,7 +692,19 @@ export class Game {
           // Load adjacent levels - process immediately since we're after world.step()
           this.levelManager.ensureAdjacentLevelsLoaded(newLevelId);
           this.levelManager.processPendingLevelChanges();
+
+          // Show grapple tutorial when entering Level 3
+          if (newLevelId === 3 && !this.shownGrappleTutorial) {
+            this.shownGrappleTutorial = true;
+            this.tutorialText.textContent = 'Click to grapple!';
+            this.tutorialText.classList.remove('success');
+            this.tutorialText.classList.add('visible');
+            this.dismissSignpost(); // Only one message at a time
+          }
         }
+
+        // Check for slowdown tutorial trigger in Level 3 (halfway point)
+        this.checkSlowdownTutorial();
 
         // Trigger fade-in effect for portal meshes (except the exit portal)
         // portal = entrance (what we walked into)
@@ -529,70 +721,203 @@ export class Game {
     }
   }
 
-  private updateHUD(): void {
-    const pos = this.camera.position;
-    const vel = this.player.getVelocity();
-    const speed = vel.length().toFixed(2);
-    const loadedLevels = this.levelManager.getLoadedLevelIds().join(', ');
+  /**
+   * Check if player has reached the double jump tutorial trigger in Level 2
+   */
+  private checkDoubleJumpTutorial(): void {
+    // Detect double jump: canDoubleJump went from true to false
+    const currentCanDoubleJump = this.player.canDoubleJump;
+    const didDoubleJump = this.prevCanDoubleJump && !currentCanDoubleJump;
+    this.prevCanDoubleJump = currentCanDoubleJump;
     
-    // Helper to avoid -0.00 display
-    const fmt = (n: number, decimals: number) => {
-      const val = Math.abs(n) < 0.005 ? 0 : n;
-      return val.toFixed(decimals);
-    };
-
-    const grappleStatus = this.grappleSystem.isActive() 
-      ? `GRAPPLING (${this.grappleSystem.getDistanceToTarget(this.player.position).toFixed(1)}m)`
-      : 'Ready';
-
-    // Build perf stats section if enabled
-    let perfSection = '';
-    if (this.showPerfStats) {
-      const info = this.renderer.info;
-      const allPortals = this.levelManager.getAllPortals();
-      const visiblePortals = this.portalRenderer.getVisiblePortalCount(allPortals);
-      const resolution = this.portalRenderer.getCurrentResolution(visiblePortals);
-      
-      perfSection = `
-      <br>
-      <span style="color: #ff8800">== PERF STATS (P to toggle) ==</span><br>
-      Frame: ${this.perfStats.total.toFixed(2)}ms | Physics: ${this.perfStats.physics.toFixed(2)}ms<br>
-      Particles: ${this.perfStats.particles.toFixed(2)}ms | Portal Render: ${this.perfStats.portalRender.toFixed(2)}ms | Main: ${this.perfStats.mainRender.toFixed(2)}ms<br>
-      Draw Calls: ${info.render.calls} | Triangles: ${(info.render.triangles / 1000).toFixed(1)}k | Textures: ${info.memory.textures}<br>
-      Portals: ${allPortals.length} total, ${visiblePortals} visible | Resolution: ${resolution}x${resolution}
-      `;
+    // Complete tutorial if player double jumped while it's active
+    if (this.doubleJumpTutorialActive && didDoubleJump) {
+      this.doubleJumpTutorialActive = false;
+      this.shownDoubleJumpTutorial = true;
+      this.tutorialText.classList.add('success');
+      setTimeout(() => {
+        this.tutorialText.classList.remove('visible');
+      }, 300);
+      return;
     }
+    
+    // Dismiss tutorial if player leaves Level 2 while it's active
+    if (this.doubleJumpTutorialActive && this.player.currentLevelId !== 2) {
+      this.doubleJumpTutorialActive = false;
+      this.tutorialText.classList.remove('visible');
+      return;
+    }
+    
+    // Only check in Level 2, and only if tutorial hasn't been completed yet
+    if (this.player.currentLevelId !== 2 || this.shownDoubleJumpTutorial) return;
+    
+    const level2 = this.levelManager.getLevel<Level2>(2);
+    if (!level2) return;
+    
+    // Check if player has reached the halfway point (and tutorial isn't already showing)
+    if (level2.isAtDoubleJumpTutorialTrigger(this.player.position.z) && !this.doubleJumpTutorialActive) {
+      // Trigger the portal jump if not already done
+      if (!level2.hasExitPortalJumped()) {
+        level2.triggerExitPortalJump();
+      }
+      
+      this.doubleJumpTutorialActive = true;
+      this.tutorialText.textContent = 'Use SPACE to double jump!';
+      this.tutorialText.classList.remove('success');
+      this.tutorialText.classList.add('visible');
+      this.dismissSignpost(); // Only one message at a time
+      // No auto-dismiss - stays until player double jumps or leaves Level 2
+    }
+  }
 
-    // Level 5 portal stress test info
-    let level5Section = '';
-    if (this.player.currentLevelId === 5) {
-      const level5 = this.levelManager.getLevel<Level5>(5);
-      if (level5) {
-        const pairCount = level5.getPortalPairCount();
-        const gridSize = level5.getGridSize();
-        const shrinkStatus = level5.isProximityShrinkingEnabled() ? 'ON' : 'OFF';
-        level5Section = `<br><span style="color: #ff8800">Portal Stress Test: ${pairCount} pairs (${gridSize}x${gridSize}) | - to remove | = to add | K: Shrink (${shrinkStatus})</span>`;
+  /**
+   * Check if player has reached the slowdown tutorial trigger in Level 3
+   */
+  private checkSlowdownTutorial(): void {
+    // Dismiss tutorial if player leaves Level 3 while it's active
+    if (this.slowdownTutorialActive && this.player.currentLevelId !== 3) {
+      this.slowdownTutorialActive = false;
+      this.tutorialText.classList.remove('visible');
+      return;
+    }
+    
+    // Only check in Level 3, and only if tutorial hasn't been shown yet
+    if (this.player.currentLevelId !== 3 || this.shownSlowdownTutorial) return;
+    
+    // Only show after grapple tutorial has been completed
+    if (!this.hasPlayerGrappled) return;
+    
+    const level3 = this.levelManager.getLevel<Level3>(3);
+    if (!level3) return;
+    
+    // Check if player has reached the halfway point (and tutorial isn't already showing)
+    if (level3.isAtSlowdownTutorialTrigger(this.player.position.z) && !this.slowdownTutorialActive) {
+      this.slowdownTutorialActive = true;
+      this.tutorialText.textContent = 'Press SHIFT to slow time!';
+      this.tutorialText.classList.remove('success');
+      this.tutorialText.classList.add('visible');
+      this.dismissSignpost(); // Only one message at a time
+      // No auto-dismiss - stays until player uses SHIFT or leaves Level 3
+    }
+  }
+
+  /**
+   * Check if player is near any signposts and show/hide messages
+   */
+  private checkSignposts(): void {
+    const signposts = this.levelManager.getAllSignposts();
+    const playerPos = this.player.position;
+    
+    // Find the nearest signpost the player is close to
+    let nearestMessage: string | null = null;
+    
+    for (const signpost of signposts) {
+      if (signpost.isPlayerNear(playerPos)) {
+        nearestMessage = signpost.message;
+        break;
       }
     }
-
-    const aaStatus = this.aaEnabled ? 'ON' : 'OFF';
-    const resScale = this.RESOLUTION_OPTIONS[this.resolutionIndex].label;
     
-    this.hud.innerHTML = `
-      WASD: Move | Mouse: Look | Space: Jump | LMB: Grapple | Shift: Slowdown | P: Perf | L: AA | R: Res | Click to lock<br>
-      <br>
-      FPS: ${this.fps} | Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)}) | AA: ${aaStatus} | Res: ${resScale}<br>
-      Velocity: (${fmt(vel.x, 2)}, ${fmt(vel.y, 2)}, ${fmt(vel.z, 2)}) | Speed: ${speed}<br>
-      Current Level: ${this.player.currentLevelId} | Grapple: ${grappleStatus}<br>
-      Loaded Levels: [${loadedLevels}]${level5Section}${perfSection}
-    `;
+    // Show or hide the signpost message
+    if (nearestMessage !== this.currentSignpostMessage) {
+      this.currentSignpostMessage = nearestMessage;
+      
+      if (nearestMessage) {
+        this.signpostMessage.textContent = nearestMessage;
+        this.signpostMessage.classList.add('visible');
+        // Dismiss tutorial when showing signpost (only one message at a time)
+        this.tutorialText.classList.remove('visible');
+      } else {
+        this.signpostMessage.classList.remove('visible');
+      }
+    }
+  }
+
+  /**
+   * Dismiss any currently showing signpost message
+   */
+  private dismissSignpost(): void {
+    if (this.currentSignpostMessage) {
+      this.currentSignpostMessage = null;
+      this.signpostMessage.classList.remove('visible');
+    }
+  }
+
+  private updateHUD(): void {
+    // Debug overlay - hidden by default, toggle with P
+    if (this.showPerfStats) {
+      const pos = this.camera.position;
+      const vel = this.player.getVelocity();
+      const speed = vel.length().toFixed(2);
+      const loadedLevels = this.levelManager.getLoadedLevelIds().join(', ');
+      
+      // Helper to avoid -0.00 display
+      const fmt = (n: number, decimals: number) => {
+        const val = Math.abs(n) < 0.005 ? 0 : n;
+        return val.toFixed(decimals);
+      };
+
+      const grappleStatus = this.grappleSystem.isActive() 
+        ? `GRAPPLING (${this.grappleSystem.getDistanceToTarget(this.player.position).toFixed(1)}m)`
+        : 'Ready';
+
+      const info = this.renderer.info;
+      const allPortals = this.levelManager.getAllPortals();
+      const visiblePortals = this.portalRenderer.getVisiblePortalCount(allPortals, this.player.currentLevelId);
+      const resolution = this.portalRenderer.getCurrentResolution(visiblePortals);
+
+      // Level 0 portal stress test info
+      let level0Section = '';
+      if (this.player.currentLevelId === 0) {
+        const level0 = this.levelManager.getLevel<Level0>(0);
+        if (level0) {
+          const pairCount = level0.getPortalPairCount();
+          const gridSize = level0.getGridSize();
+          const shrinkStatus = level0.isProximityShrinkingEnabled() ? 'ON' : 'OFF';
+          level0Section = `<br><span style="color: #ff8800">Portal Stress Test: ${pairCount} pairs (${gridSize}x${gridSize}) | - to remove | = to add | K: Shrink (${shrinkStatus})</span>`;
+        }
+      }
+
+      const aaStatus = this.aaEnabled ? 'ON' : 'OFF';
+      const resScale = this.RESOLUTION_OPTIONS[this.resolutionIndex].label;
+      
+      this.hud.innerHTML = `
+        <span style="color: #888">P to hide debug | L: AA | R: Res</span><br>
+        <br>
+        FPS: ${this.fps} | Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)}) | AA: ${aaStatus} | Res: ${resScale}<br>
+        Velocity: (${fmt(vel.x, 2)}, ${fmt(vel.y, 2)}, ${fmt(vel.z, 2)}) | Speed: ${speed}<br>
+        Current Level: ${this.player.currentLevelId} | Grapple: ${grappleStatus}<br>
+        Loaded Levels: [${loadedLevels}]${level0Section}<br>
+        <br>
+        <span style="color: #ff8800">== PERFORMANCE ==</span><br>
+        Frame: ${this.perfStats.total.toFixed(2)}ms | Physics: ${this.perfStats.physics.toFixed(2)}ms<br>
+        Particles: ${this.perfStats.particles.toFixed(2)}ms | Portal Render: ${this.perfStats.portalRender.toFixed(2)}ms | Main: ${this.perfStats.mainRender.toFixed(2)}ms<br>
+        Draw Calls: ${info.render.calls} | Triangles: ${(info.render.triangles / 1000).toFixed(1)}k | Textures: ${info.memory.textures}<br>
+        Portals: ${allPortals.length} total, ${visiblePortals} visible | Resolution: ${resolution}x${resolution}
+      `;
+    } else {
+      this.hud.innerHTML = '';
+    }
     
     // Update double jump indicator
     if (this.player.canDoubleJump) {
-      this.doubleJumpIndicator.classList.remove('empty');
+      this.reticleIndicators.classList.remove('double-jump-empty');
     } else {
-      this.doubleJumpIndicator.classList.add('empty');
+      this.reticleIndicators.classList.add('double-jump-empty');
     }
+    
+    // Update slowdown capacity bar (only visible when not at 100%)
+    const slowdownFraction = this.slowdownCapacity / this.SLOWDOWN_MAX_CAPACITY;
+    
+    // Show bar only when not at full capacity
+    if (slowdownFraction < 0.99) {
+      this.slowdownBar.classList.add('visible');
+    } else {
+      this.slowdownBar.classList.remove('visible');
+    }
+    
+    // Update fill width (scales from left)
+    this.slowdownBarFill.style.transform = `scaleX(${slowdownFraction})`;
     
     // Update grapple range indicator (uses extended range during slowdown)
     const rangeMultiplier = this.isSlowdown ? this.SLOWDOWN_RANGE_MULTIPLIER : 1.0;

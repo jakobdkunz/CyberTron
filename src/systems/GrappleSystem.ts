@@ -395,6 +395,18 @@ export class GrappleSystem {
     
     // Hit a surface (or nothing)
     if (closestHit) {
+      // Check if object is tagged as non-grappable (walls, ceilings, etc.)
+      // Check the hit object and its ancestors
+      let obj: THREE.Object3D | null = closestHit.object;
+      while (obj) {
+        if (obj.userData.noGrapple) {
+          return null;
+        }
+        obj = obj.parent;
+      }
+      
+      const worldNormal = closestHit.face?.normal.clone() ?? new THREE.Vector3(0, 1, 0);
+      
       const segment: GrappleSegment = {
         start: origin.clone(),
         end: closestHit.point.clone(),
@@ -403,7 +415,7 @@ export class GrappleSystem {
       return {
         segments: [segment],
         hitPoint: closestHit.point.clone(),
-        hitNormal: closestHit.face?.normal.clone() ?? new THREE.Vector3(0, 1, 0),
+        hitNormal: worldNormal,
         totalDistance: closestHit.distance,
       };
     }

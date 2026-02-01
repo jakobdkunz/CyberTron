@@ -42,7 +42,7 @@
         left: 50%;
         width: 20px;
         height: 20px;
-        border: 2px solid #4488ff;
+        border: 2px solid #00ff00;
         border-radius: 50%;
         transform: translate(-50%, -50%);
         pointer-events: none;
@@ -58,49 +58,165 @@
         left: 0;
         width: 100%;
         height: 100%;
-        background: radial-gradient(ellipse at center, rgba(100, 160, 220, 0.1) 0%, rgba(60, 120, 180, 0.18) 100%);
+        /* Layered ice effect: clear center, frosted edges */
+        background: 
+          /* Inner vignette - very transparent center */
+          radial-gradient(ellipse 80% 80% at center, 
+            transparent 0%, 
+            transparent 30%,
+            rgba(180, 220, 255, 0.05) 50%,
+            rgba(140, 200, 255, 0.15) 70%,
+            rgba(100, 180, 240, 0.35) 100%),
+          /* Frosted edge glow - icy blue at corners */
+          radial-gradient(ellipse 120% 120% at 0% 0%, rgba(150, 210, 255, 0.25) 0%, transparent 50%),
+          radial-gradient(ellipse 120% 120% at 100% 0%, rgba(130, 200, 250, 0.2) 0%, transparent 50%),
+          radial-gradient(ellipse 120% 120% at 0% 100%, rgba(130, 200, 250, 0.2) 0%, transparent 50%),
+          radial-gradient(ellipse 120% 120% at 100% 100%, rgba(150, 210, 255, 0.25) 0%, transparent 50%),
+          /* Subtle crystalline shimmer */
+          linear-gradient(135deg, 
+            transparent 0%, 
+            rgba(200, 230, 255, 0.08) 25%, 
+            transparent 50%, 
+            rgba(180, 220, 255, 0.06) 75%, 
+            transparent 100%);
         pointer-events: none;
         opacity: 0;
         transition: opacity 0.2s ease;
+        /* Slight blur for frosted glass effect */
+        backdrop-filter: blur(1px);
+        -webkit-backdrop-filter: blur(1px);
       }
       #slowdown-overlay.active {
         opacity: 1;
       }
-      #double-jump-indicator {
+      /* Reticle indicator arcs - centered around crosshair */
+      #reticle-indicators {
         position: absolute;
-        top: calc(50% + 12px);
+        top: 50%;
         left: 50%;
-        transform: translateX(-50%);
+        transform: translate(-50%, -50%);
         pointer-events: none;
+        width: 44px;
+        height: 44px;
       }
-      #double-jump-indicator svg {
-        width: 20px;
-        height: 10px;
+      #reticle-indicators svg {
+        width: 44px;
+        height: 44px;
       }
-      #double-jump-indicator .arc {
+      #reticle-indicators .arc {
         fill: none;
-        stroke: #00ff00;
         stroke-width: 2.5;
         stroke-linecap: round;
         transition: opacity 0.15s ease;
       }
-      #double-jump-indicator.empty .arc {
+      #reticle-indicators .double-jump-arc {
+        stroke: #ff3333;
+      }
+      #reticle-indicators.double-jump-empty .double-jump-arc {
         opacity: 0.25;
+      }
+      /* Slowdown capacity bar */
+      #slowdown-bar {
+        position: absolute;
+        top: 58%;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 200px;
+        height: 6px;
+        border-radius: 3px;
+        overflow: hidden;
+        opacity: 0;
+        transition: opacity 0.3s ease;
+        pointer-events: none;
+      }
+      #slowdown-bar.visible {
+        opacity: 1;
+      }
+      #slowdown-bar-bg {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        background: rgba(100, 180, 220, 0.2);
+        border-radius: 3px;
+      }
+      #slowdown-bar-fill {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        background: rgba(100, 180, 220, 0.6);
+        border-radius: 3px;
+        transform-origin: left center;
+      }
+      /* Shared message box styling */
+      .message-box {
+        position: absolute;
+        bottom: -100px;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 16px 32px;
+        background: rgba(0, 0, 0, 0.85);
+        border: 2px solid rgba(0, 255, 204, 0.6);
+        border-radius: 8px;
+        color: #ffffff;
+        font-size: 24px;
+        font-weight: 600;
+        text-align: center;
+        pointer-events: none;
+        opacity: 0;
+        transition: bottom 0.4s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.3s ease, color 0.3s ease;
+        box-shadow: 
+          0 0 20px rgba(0, 255, 204, 0.3),
+          inset 0 0 30px rgba(0, 255, 204, 0.05);
+        max-width: 80%;
+      }
+      .message-box.visible {
+        bottom: 120px;
+        opacity: 1;
+      }
+      .message-box.success {
+        color: #22cc44;
+        border-color: rgba(34, 204, 68, 0.6);
+        box-shadow: 
+          0 0 20px rgba(34, 204, 68, 0.3),
+          inset 0 0 30px rgba(34, 204, 68, 0.05);
+      }
+      #death-fade-overlay {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        background: #000;
+        pointer-events: none;
+        opacity: 0;
       }
     </style>
   </head>
   <body>
     <div id="app"></div>
     <div id="slowdown-overlay"></div>
+    <div id="death-fade-overlay"></div>
+    <div id="signpost-message" class="message-box"></div>
+    <div id="tutorial-text" class="message-box visible">Move with WASD</div>
     <div id="hud"></div>
     <div id="crosshair"></div>
     <div id="grapple-indicator"></div>
-    <!-- Double jump indicator - arc that hugs the reticle -->
-    <div id="double-jump-indicator">
-      <svg viewBox="0 0 20 12">
-        <!-- Circular arc, opening upward to hug reticle -->
-        <path class="arc" d="M2,3 A12,12 0 0,0 18,3" />
+    <!-- Double jump indicator - red arc at bottom of reticle -->
+    <div id="reticle-indicators">
+      <svg viewBox="0 0 44 44">
+        <!-- Center is at (22, 22), radius 18 -->
+        <!-- Double jump arc (red): bottom quarter, curving downward -->
+        <path class="arc double-jump-arc" d="M 34.73,34.73 A 18,18 0 0,1 9.27,34.73" />
       </svg>
+    </div>
+    <!-- Slowdown capacity bar - horizontal bar above tutorial text -->
+    <div id="slowdown-bar">
+      <div id="slowdown-bar-bg"></div>
+      <div id="slowdown-bar-fill"></div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

@@ -1,14 +1,13 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { LevelChunk } from '../levels/LevelChunk';
+import { Level0 } from '../levels/Level0';
 import { Level1 } from '../levels/Level1';
 import { Level2 } from '../levels/Level2';
 import { Level3 } from '../levels/Level3';
-import { Level4 } from '../levels/Level4';
-import { Level5 } from '../levels/Level5';
-import { Level7 } from '../levels/Level7';
-import { Level10 } from '../levels/Level10';
+import { Level99 } from '../levels/Level99';
 import { Portal } from '../entities/Portal';
+import { Signpost } from '../entities/Signpost';
 
 /**
  * LevelManager - Manages loading/unloading of level chunks
@@ -21,24 +20,25 @@ export class LevelManager {
   
   // Deferred level changes to avoid modifying physics during step
   private pendingLevelChange: number | null = null;
+  
+  // Current render resolution for LineMaterial (updated on resize)
+  private currentResolution = { width: window.innerWidth, height: window.innerHeight };
 
   constructor(scene: THREE.Scene, world: RAPIER.World) {
     this.scene = scene;
     this.world = world;
 
     // Register all levels
-    // Hub (Level 0) - starting area with portals to testing and campaign
+    // Level 0 - Portal Stress Test
+    this.registerLevel(new Level0());
+    // Level 1 - Hub/Spawn Hallway - game starts here
     this.registerLevel(new Level1());
-    // Testing area (Levels 1-4)
+    // Level 2 - Tron Grid Arena
     this.registerLevel(new Level2());
+    // Level 3 - Grapple Tutorial
     this.registerLevel(new Level3());
-    this.registerLevel(new Level4());
-    // Portal stress test (Level 5)
-    this.registerLevel(new Level5());
-    // Tron Grid Arena (Level 7)
-    this.registerLevel(new Level7());
-    // Main campaign (Levels 10+)
-    this.registerLevel(new Level10());
+    // Level 99 - Campaign
+    this.registerLevel(new Level99());
   }
 
   private registerLevel(level: LevelChunk): void {
@@ -178,6 +178,10 @@ export class LevelManager {
     level.load(this.scene, this.world);
     this.loadedLevels.add(levelId);
     
+    // Apply current render resolution to the newly loaded level
+    // This ensures LineMaterial uses correct resolution for line width calculation
+    level.onResize(this.currentResolution.width, this.currentResolution.height);
+    
     // Link portals after loading
     this.linkPortals();
     
@@ -236,6 +240,20 @@ export class LevelManager {
       }
     }
     return portals;
+  }
+
+  /**
+   * Get all signposts from loaded levels
+   */
+  getAllSignposts(): Signpost[] {
+    const signposts: Signpost[] = [];
+    for (const levelId of this.loadedLevels) {
+      const level = this.levels.get(levelId);
+      if (level) {
+        signposts.push(...level.getSignposts());
+      }
+    }
+    return signposts;
   }
 
   /**
@@ -319,6 +337,22 @@ export class LevelManager {
     level.setObjectsVisible(visible);
     if (includePortals) {
       level.setPortalsVisible(visible);
+    }
+  }
+
+  /**
+   * Notify all loaded levels of resolution change
+   * This updates LineMaterial resolution for proper line width rendering
+   */
+  onResize(width: number, height: number): void {
+    // Store for newly loaded levels
+    this.currentResolution.width = width;
+    this.currentResolution.height = height;
+    
+    for (const level of this.levels.values()) {
+      if (level.loaded) {
+        level.onResize(width, height);
+      }
     }
   }
 }

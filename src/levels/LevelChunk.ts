@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Portal } from '../entities/Portal';
 import type { PortalOptions } from '../entities/Portal';
+import { Signpost } from '../entities/Signpost';
 import { LEVEL_SPACING } from '../types';
+import type { DeathPlaneConfig } from '../types';
 
 /**
  * LevelChunk - Base class for level sections that can be loaded/unloaded
@@ -14,7 +16,11 @@ export abstract class LevelChunk {
   protected objects: THREE.Object3D[] = [];
   protected bodies: RAPIER.RigidBody[] = [];
   protected portals: Portal[] = [];
+  protected signposts: Signpost[] = [];
   protected isLoaded = false;
+  
+  // Death plane configuration - if set, player respawns when falling below threshold
+  protected deathPlane: DeathPlaneConfig | null = null;
 
   constructor(levelId: number) {
     this.levelId = levelId;
@@ -66,9 +72,16 @@ export abstract class LevelChunk {
       portal.dispose(scene, world);
     }
 
+    // Remove signposts
+    for (const signpost of this.signposts) {
+      scene.remove(signpost.mesh);
+      signpost.dispose();
+    }
+
     this.objects = [];
     this.bodies = [];
     this.portals = [];
+    this.signposts = [];
     this.isLoaded = false;
   }
 
@@ -155,6 +168,44 @@ export abstract class LevelChunk {
       }
     }
     return Array.from(linkedIds);
+  }
+
+  /**
+   * Get death plane configuration for this level (null if no death plane)
+   */
+  getDeathPlane(): DeathPlaneConfig | null {
+    return this.deathPlane;
+  }
+
+  /**
+   * Get all signposts in this level
+   */
+  getSignposts(): Signpost[] {
+    return this.signposts;
+  }
+
+  /**
+   * Handle resolution change - override in subclasses that use LineMaterial
+   * LineMaterial requires screen resolution for proper line width calculation
+   */
+  onResize(_width: number, _height: number): void {
+    // Default: no-op. Subclasses with LineMaterial should override.
+  }
+
+  /**
+   * Helper to add a signpost
+   */
+  protected addSignpost(
+    scene: THREE.Scene,
+    localPosition: THREE.Vector3,
+    message: string,
+    options?: { accentColor?: number; triggerRadius?: number }
+  ): Signpost {
+    const worldPosition = localPosition.clone().add(this.origin);
+    const signpost = new Signpost(worldPosition, message, options);
+    scene.add(signpost.mesh);
+    this.signposts.push(signpost);
+    return signpost;
   }
 
   /**

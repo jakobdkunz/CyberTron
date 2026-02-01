@@ -3,8 +3,8 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { portalVertexShader, portalFragmentShader } from '../rendering/shaders';
 import { PORTAL_RES } from '../types';
 
-// Portal dimensions
-const PORTAL_RADIUS = 2;
+// Default portal dimensions
+const DEFAULT_PORTAL_RADIUS = 2;
 const BORDER_THICKNESS = 0.08;  // Thinner border - particles create the visual
 
 // Spark particle effect settings
@@ -12,8 +12,8 @@ const SPARK_COUNT = 4000;          // Total particles in pool
 const SPARK_SPAWN_RATE = 1500;     // Particles spawned per second
 
 // Ring particles (emanate outward from ring, creating fiery border)
-const RING_LIFETIME_MIN = 0.3;     // Lifetime before fade
-const RING_LIFETIME_MAX = 0.8;
+const RING_LIFETIME_MIN = 0.6;     // Lifetime before fade
+const RING_LIFETIME_MAX = 1.6;
 const RING_SPEED_MIN = 0.5;        // Slower outward emission
 const RING_SPEED_MAX = 1.5;
 const RING_SPIN_SPEED = 1.2;       // Slower spinning
@@ -22,7 +22,7 @@ const SPARK_SIZE_START = 0.25;  // Bigger, more visible particles
 const SPARK_RING_MIN = 0.4;     // Minimum ring radius for sparks (visible from far away)
 
 // Expansion effect settings
-const EXPANSION_DISTANCE = 15; // Start expanding at this distance
+const EXPANSION_DISTANCE = 30; // Start expanding at this distance
 const EXPANSION_MIN_SCALE = 0.001; // Minimum portal scale when far away (nearly invisible)
 
 // Performance thresholds
@@ -37,6 +37,10 @@ export interface PortalOptions {
   enableExpansion?: boolean;
   /** Target level ID for cross-level portals */
   destinationLevelId?: number;
+  /** Portal radius (default: 2). Note: Linked portals should use the same radius */
+  radius?: number;
+  /** Custom expansion distance threshold (default: 30). Higher = expands from further away */
+  expansionDistance?: number;
 }
 
 /**
@@ -54,6 +58,10 @@ export class Portal {
   levelId: number;
   /** Target level ID for cross-level portals (null = within-level portal) */
   destinationLevelId: number | null = null;
+  /** Portal radius */
+  readonly radius: number;
+  /** Custom expansion distance threshold */
+  private expansionDistance: number = EXPANSION_DISTANCE;
   /** Current render target resolution */
   private currentResolution: number = PORTAL_RES;
 
@@ -103,6 +111,7 @@ export class Portal {
     this.levelId = levelId;
     this.scene = scene;
     this.basePosition = position.clone();
+    this.radius = options?.radius ?? DEFAULT_PORTAL_RADIUS;
 
     // Create render target with 16-bit float precision to avoid banding
     this.renderTarget = new THREE.WebGLRenderTarget(PORTAL_RES, PORTAL_RES, {
@@ -124,7 +133,7 @@ export class Portal {
     });
 
     // Portal surface (passable - no collision)
-    const geo = new THREE.CircleGeometry(PORTAL_RADIUS, 64);
+    const geo = new THREE.CircleGeometry(this.radius, 64);
     this.mesh = new THREE.Mesh(geo, this.material);
     this.mesh.position.copy(position);
     this.mesh.rotation.copy(rotation);
@@ -132,11 +141,11 @@ export class Portal {
     scene.add(this.mesh);
 
     // Portal border (visual) - gradient transparency, fades at outer edge
-    const borderGeo = new THREE.TorusGeometry(PORTAL_RADIUS, BORDER_THICKNESS, 16, 100);
+    const borderGeo = new THREE.TorusGeometry(this.radius, BORDER_THICKNESS, 16, 100);
     const borderMat = new THREE.ShaderMaterial({
       uniforms: {
         color: { value: new THREE.Color(color) },
-        portalRadius: { value: PORTAL_RADIUS },
+        portalRadius: { value: this.radius },
         thickness: { value: BORDER_THICKNESS },
       },
       vertexShader: `
@@ -191,6 +200,11 @@ export class Portal {
     // Set destination level for cross-level portals
     if (options?.destinationLevelId !== undefined) {
       this.destinationLevelId = options.destinationLevelId;
+    }
+    
+    // Set custom expansion distance
+    if (options?.expansionDistance !== undefined) {
+      this.expansionDistance = options.expansionDistance;
     }
   }
 
@@ -271,10 +285,10 @@ export class Portal {
     this.sparkSystem = new THREE.Points(geometry, material);
     
     // Enable frustum culling with a bounding sphere that encompasses all particles
-    // Particles emanate from ring (radius ~2) outward for ~0.8s at ~1.5 units/sec = max ~3.2 from center
-    // Use 4 units for safety margin
+    // Particles emanate from ring outward for ~1.6s at ~1.5 units/sec = max ~2.4 from ring
+    // Use radius + 4 for safety margin
     this.sparkSystem.frustumCulled = true;
-    geometry.boundingSphere = new THREE.Sphere(this.mesh.position.clone(), 4);
+    geometry.boundingSphere = new THREE.Sphere(this.mesh.position.clone(), this.radius + 4);
     
     this.scene.add(this.sparkSystem);
   }
@@ -321,6 +335,58 @@ export class Portal {
     this.applyScale(1);
   }
 
+  // Animation state for position movement
+  private moveAnimation: {
+    startPos: THREE.Vector3;
+    endPos: THREE.Vector3;
+    progress: number;
+    duration: number;
+  } | null = null;
+
+  /**
+   * Animate the portal moving to a new position
+   * @param newPosition Target position to move to
+   * @param duration Animation duration in seconds (default: 0.5)
+   */
+  animateToPosition(newPosition: THREE.Vector3, duration: number = 0.5): void {
+    this.moveAnimation = {
+      startPos: this.mesh.position.clone(),
+      endPos: newPosition.clone(),
+      progress: 0,
+      duration,
+    };
+  }
+
+  /**
+   * Update position animation (called from update method)
+   */
+  private updateMoveAnimation(dt: number): void {
+    if (!this.moveAnimation) return;
+    
+    this.moveAnimation.progress += dt / this.moveAnimation.duration;
+    
+    if (this.moveAnimation.progress >= 1) {
+      // Animation complete
+      this.mesh.position.copy(this.moveAnimation.endPos);
+      this.border.position.copy(this.moveAnimation.endPos);
+      this.basePosition.copy(this.moveAnimation.endPos);
+      // Note: sparkSystem stays at origin - particles use mesh.position directly in their calculations
+      this.moveAnimation = null;
+    } else {
+      // Ease out cubic for smooth deceleration
+      const t = 1 - Math.pow(1 - this.moveAnimation.progress, 3);
+      const pos = new THREE.Vector3().lerpVectors(
+        this.moveAnimation.startPos,
+        this.moveAnimation.endPos,
+        t
+      );
+      this.mesh.position.copy(pos);
+      this.border.position.copy(pos);
+      this.basePosition.copy(pos);
+      // Note: sparkSystem stays at origin - particles use mesh.position directly in their calculations
+    }
+  }
+
   private spawnSpark(index: number): void {
     if (!this.sparkData) return;
 
@@ -333,7 +399,7 @@ export class Portal {
 
     // Ring particle - emanates outward from ring while spinning clockwise
     // Start at scaled ring radius, but with a minimum so sparks are visible from far away
-    const effectiveRingRadius = Math.max(PORTAL_RADIUS * this.currentScale, SPARK_RING_MIN);
+    const effectiveRingRadius = Math.max(this.radius * this.currentScale, SPARK_RING_MIN);
     this.sparkData.radii[index] = effectiveRingRadius;
     this.sparkData.spinSpeeds[index] = -RING_SPIN_SPEED * (0.7 + Math.random() * 0.6); // Negative = clockwise
     this.sparkData.lifetimes[index] = RING_LIFETIME_MIN + Math.random() * (RING_LIFETIME_MAX - RING_LIFETIME_MIN);
@@ -399,7 +465,7 @@ export class Portal {
     const portalQuat = this.mesh.quaternion;
     
     // Effective spark ring radius (has minimum so sparks visible from far away)
-    const effectiveSparkRadius = Math.max(PORTAL_RADIUS * this.currentScale, SPARK_RING_MIN);
+    const effectiveSparkRadius = Math.max(this.radius * this.currentScale, SPARK_RING_MIN);
     
     // Track if portal is growing (to push particles outward)
     const minAllowedRadius = effectiveSparkRadius * 0.95;
@@ -478,6 +544,9 @@ export class Portal {
    * Update portal effects (call each frame)
    */
   update(dt: number, playerPosition?: THREE.Vector3): void {
+    // Update position animation
+    this.updateMoveAnimation(dt);
+    
     // Update spark particles
     if (this.sparksEnabled) {
       this.updateSparks(dt);
@@ -494,10 +563,10 @@ export class Portal {
       // Use minimum distance to either portal in the pair
       const distance = Math.min(distanceToSelf, distanceToDest);
       
-      // Calculate target scale based on distance
-      if (distance < EXPANSION_DISTANCE) {
+      // Calculate target scale based on distance (use custom expansion distance)
+      if (distance < this.expansionDistance) {
         // Smooth curve from min to 1 as player approaches
-        const t = 1 - (distance / EXPANSION_DISTANCE);
+        const t = 1 - (distance / this.expansionDistance);
         this.targetScale = EXPANSION_MIN_SCALE + (1 - EXPANSION_MIN_SCALE) * this.easeOutElastic(t);
       } else {
         this.targetScale = EXPANSION_MIN_SCALE;
@@ -554,8 +623,8 @@ export class Portal {
       const angle = (i / numSpheres) * Math.PI * 2;
 
       // Position on the ring (in portal's local XY plane)
-      const x = Math.cos(angle) * PORTAL_RADIUS;
-      const y = Math.sin(angle) * PORTAL_RADIUS;
+      const x = Math.cos(angle) * this.radius;
+      const y = Math.sin(angle) * this.radius;
 
       const colliderDesc = RAPIER.ColliderDesc.ball(BORDER_THICKNESS)
         .setTranslation(x, y, 0);
@@ -569,6 +638,14 @@ export class Portal {
    */
   linkTo(destination: Portal): void {
     this.destination = destination;
+    
+    // Warn if linked portals have different sizes
+    if (destination.radius !== this.radius) {
+      console.warn(
+        `Portal size mismatch: source radius=${this.radius}, destination radius=${destination.radius}. ` +
+        `Linked portals should use the same radius for proper visuals.`
+      );
+    }
   }
 
   /**
@@ -620,7 +697,7 @@ export class Portal {
     const lateralOffset = toPortal.clone().sub(normal.clone().multiplyScalar(toPortal.dot(normal)));
     const lateralDist = lateralOffset.length();
 
-    if (lateralDist > PORTAL_RADIUS - 0.1) return null; // Small margin for border
+    if (lateralDist > this.radius - 0.1) return null; // Small margin for border
 
     return { crossPoint, t };
   }

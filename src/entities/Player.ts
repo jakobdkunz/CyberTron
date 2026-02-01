@@ -89,7 +89,8 @@ export class Player {
     world.createCollider(colliderDesc, this.body);
 
     // Character controller for smooth movement
-    this.controller = world.createCharacterController(0.01);
+    // Skin width (0.08) keeps player this far from surfaces - must be > camera near clip (0.01)
+    this.controller = world.createCharacterController(0.08);
     this.controller.enableAutostep(0.5, 0.2, true);
     this.controller.enableSnapToGround(0.5);
 
@@ -591,5 +592,39 @@ export class Player {
    */
   teleport(newPos: THREE.Vector3, newQuat: THREE.Quaternion): void {
     this.teleportThroughPortal(newPos, newQuat, new THREE.Vector3());
+  }
+
+  /**
+   * Respawn teleport - used when player falls into death plane
+   * Sets position and facing direction, zeroes velocity
+   */
+  respawnAt(position: { x: number; y: number; z: number }, yaw: number): void {
+    const bodyPos = { 
+      x: position.x, 
+      y: position.y - PLAYER_HEIGHT / 2, 
+      z: position.z 
+    };
+    
+    // Set body position
+    this.body.setNextKinematicTranslation(bodyPos);
+    this.body.setTranslation(bodyPos, true);
+
+    // Set facing direction (yaw only, no pitch)
+    this.input.setRotation(yaw, 0);
+    this.currentRoll = 0;
+
+    // Zero out all velocity
+    this.horizontalVelocity.set(0, 0, 0);
+    this.verticalVelocity = 0;
+    this.swingVelocity.set(0, 0, 0);
+
+    // Reset grounded state
+    this.isGrounded = false;
+
+    // Update camera immediately
+    this.updateCameraFromBody();
+    
+    // Update previous position to prevent portal crossing detection
+    this.prevPosition.copy(this.camera.position);
   }
 }

@@ -18,7 +18,7 @@ export class Level7 extends LevelChunk {
   private lineMaterials: LineMaterial[] = [];
 
   constructor() {
-    super(7); // Level ID 7
+    super(2); // Level ID 2 (Tron Grid Arena)
   }
 
   /**
@@ -43,7 +43,6 @@ export class Level7 extends LevelChunk {
     const roomWidth = 80;
     const roomDepth = 120;
     const roomHeight = 25;
-    const wallThickness = 2;
 
     // Colors from the Tron image
     const cyanGlow = 0x00d4ff;
@@ -66,107 +65,35 @@ export class Level7 extends LevelChunk {
     // === CENTER STRUCTURE (the dark shape in the distance) ===
     this.createCenterStructure(scene, world, roomDepth, darkTeal, cyanGlow);
 
-    // === ENTRY PORTAL from Hub (Level 0) ===
-    // Gateway structure
+    // === ENTRY PORTAL from Hub (Level 1) ===
     const entryZ = roomDepth / 2 - 5;
-    this.createBox(
-      scene, world,
-      new THREE.Vector3(-3, 2.5, entryZ),
-      new THREE.Vector3(0.5, 5, 0.5),
-      yellowOrange
-    );
-    this.createBox(
-      scene, world,
-      new THREE.Vector3(3, 2.5, entryZ),
-      new THREE.Vector3(0.5, 5, 0.5),
-      yellowOrange
-    );
-    this.createBox(
-      scene, world,
-      new THREE.Vector3(0, 5.5, entryZ),
-      new THREE.Vector3(7, 0.5, 0.5),
-      yellowOrange
-    );
+    
+    // Large portal radius to match Level 1's portal
+    const mainPortalRadius = 3.5;
 
-    // Entry portal (cyan) - links back to Hub
+    // Entry portal (cyan) - links back to Hub - large and prominent
     this.addPortal(
       scene, world,
-      new THREE.Vector3(0, 2, entryZ),
+      new THREE.Vector3(0, mainPortalRadius, entryZ),
       new THREE.Euler(0, Math.PI, 0), // Facing into level (-Z)
       cyanGlow,
-      { destinationLevelId: 0 }
+      { destinationLevelId: 1, radius: mainPortalRadius }
     );
-
-    // Entry platform with glow effect
-    const entryPlatform = createTronBlock(
-      new THREE.Vector3(0, 0.25, entryZ - 3).add(this.origin),
-      new THREE.Vector3(10, 0.5, 6),
-      {
-        edgeColor: cyanGlow,
-        baseColor: darkTeal,
-        world,
-      }
-    );
-    scene.add(entryPlatform.mesh);
-    this.objects.push(entryPlatform.mesh);
-    if (entryPlatform.body) this.bodies.push(entryPlatform.body);
-    if (entryPlatform.lineMaterials) this.lineMaterials.push(...entryPlatform.lineMaterials);
-
-    // === SIDE DECORATIVE BLOCKS (Tron style) ===
-    this.createSideDecorations(scene, world, roomWidth, roomDepth, cyanGlow, yellowOrange, darkTeal);
 
     // === AMBIENT LIGHTING ===
     this.createAmbientLighting(scene, cyanGlow, yellowOrange);
 
-    // === WITHIN-LEVEL PORTAL PAIR for navigation ===
-    // Portal pair on raised platforms
-    const portalA = this.addPortal(
+    // === EXIT PORTAL to Level 3 (Grapple Tutorial) ===
+    // Positioned at the far end of the arena
+    const exitZ = -roomDepth / 2 + 15;
+    const exitPortalRadius = 3.75; // 50% larger than standard
+    this.addPortal(
       scene, world,
-      new THREE.Vector3(-25, 4, -20),
-      new THREE.Euler(0, Math.PI / 2, 0), // Facing +X
-      yellowOrange,
-      { enableExpansion: false }
+      new THREE.Vector3(0, exitPortalRadius, exitZ),
+      new THREE.Euler(0, 0, 0), // Facing player (+Z)
+      0x00ff88, // Green for progression
+      { destinationLevelId: 3, radius: exitPortalRadius }
     );
-
-    const portalB = this.addPortal(
-      scene, world,
-      new THREE.Vector3(25, 4, -20),
-      new THREE.Euler(0, -Math.PI / 2, 0), // Facing -X
-      yellowOrange,
-      { enableExpansion: false }
-    );
-
-    portalA.linkTo(portalB);
-    portalB.linkTo(portalA);
-
-    // Platforms for side portals
-    const leftPlatform = createTronBlock(
-      new THREE.Vector3(-25, 2, -20).add(this.origin),
-      new THREE.Vector3(6, 4, 6),
-      {
-        edgeColor: yellowOrange,
-        baseColor: darkTeal,
-        world,
-      }
-    );
-    scene.add(leftPlatform.mesh);
-    this.objects.push(leftPlatform.mesh);
-    if (leftPlatform.body) this.bodies.push(leftPlatform.body);
-    if (leftPlatform.lineMaterials) this.lineMaterials.push(...leftPlatform.lineMaterials);
-
-    const rightPlatform = createTronBlock(
-      new THREE.Vector3(25, 2, -20).add(this.origin),
-      new THREE.Vector3(6, 4, 6),
-      {
-        edgeColor: yellowOrange,
-        baseColor: darkTeal,
-        world,
-      }
-    );
-    scene.add(rightPlatform.mesh);
-    this.objects.push(rightPlatform.mesh);
-    if (rightPlatform.body) this.bodies.push(rightPlatform.body);
-    if (rightPlatform.lineMaterials) this.lineMaterials.push(...rightPlatform.lineMaterials);
   }
 
   /**
@@ -238,6 +165,9 @@ export class Level7 extends LevelChunk {
       transparent: true,
       opacity: 0.9,
       resolution: new THREE.Vector2(window.innerWidth, window.innerHeight),
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
     
     const lines = new LineSegments2(lineGeo, lineMat);
@@ -302,6 +232,9 @@ export class Level7 extends LevelChunk {
       transparent: true,
       opacity: 0.7,
       resolution: new THREE.Vector2(window.innerWidth, window.innerHeight),
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
     
     const grid = new LineSegments2(gridGeo, gridMat);
@@ -314,6 +247,7 @@ export class Level7 extends LevelChunk {
 
   /**
    * Create angular walls with chevron lighting like in the image
+   * Walls are positioned at the edges, leaving a clear corridor in the center
    */
   private createAngularWalls(
     scene: THREE.Scene,
@@ -324,14 +258,23 @@ export class Level7 extends LevelChunk {
     edgeColor: number,
     baseColor: number
   ): void {
-    // Left side angular structures (ramps/chevrons)
-    for (let i = 0; i < 4; i++) {
-      const z = 30 - i * 25;
+    // Wall block width - placed at the very edge of the room
+    const wallBlockWidth = 12;
+    const wallBlockHeight = roomHeight * 0.7;
+    const wallBlockDepth = 10;
+    
+    // Position walls at the outer edges (against the room boundary)
+    const wallX = roomWidth / 2 - wallBlockWidth / 2;
+
+    // Left side angular structures - 3 blocks spaced along the corridor
+    const zPositions = [35, 5, -25];
+    for (let i = 0; i < zPositions.length; i++) {
+      const z = zPositions[i];
       
-      // Large angular block (slanted wall piece)
+      // Left wall block
       const leftBlock = createTronBlock(
-        new THREE.Vector3(-roomWidth / 2 + 8, roomHeight / 3, z).add(this.origin),
-        new THREE.Vector3(15, roomHeight / 1.5, 12),
+        new THREE.Vector3(-wallX, wallBlockHeight / 2, z).add(this.origin),
+        new THREE.Vector3(wallBlockWidth, wallBlockHeight, wallBlockDepth),
         {
           edgeColor: edgeColor,
           baseColor: baseColor,
@@ -344,17 +287,13 @@ export class Level7 extends LevelChunk {
       if (leftBlock.body) this.bodies.push(leftBlock.body);
       if (leftBlock.lineMaterials) this.lineMaterials.push(...leftBlock.lineMaterials);
 
-      // Chevron accent on top
-      this.createChevronAccent(scene, -roomWidth / 2 + 12, roomHeight / 1.8, z, edgeColor, true);
-    }
+      // Chevron accent on the inner face of left wall
+      this.createChevronAccent(scene, -wallX + wallBlockWidth / 2 + 1, wallBlockHeight * 0.6, z, edgeColor, true);
 
-    // Right side angular structures (mirror of left)
-    for (let i = 0; i < 4; i++) {
-      const z = 30 - i * 25;
-      
+      // Right wall block (mirror)
       const rightBlock = createTronBlock(
-        new THREE.Vector3(roomWidth / 2 - 8, roomHeight / 3, z).add(this.origin),
-        new THREE.Vector3(15, roomHeight / 1.5, 12),
+        new THREE.Vector3(wallX, wallBlockHeight / 2, z).add(this.origin),
+        new THREE.Vector3(wallBlockWidth, wallBlockHeight, wallBlockDepth),
         {
           edgeColor: edgeColor,
           baseColor: baseColor,
@@ -367,23 +306,23 @@ export class Level7 extends LevelChunk {
       if (rightBlock.body) this.bodies.push(rightBlock.body);
       if (rightBlock.lineMaterials) this.lineMaterials.push(...rightBlock.lineMaterials);
 
-      // Chevron accent on top
-      this.createChevronAccent(scene, roomWidth / 2 - 12, roomHeight / 1.8, z, edgeColor, false);
+      // Chevron accent on the inner face of right wall
+      this.createChevronAccent(scene, wallX - wallBlockWidth / 2 - 1, wallBlockHeight * 0.6, z, edgeColor, false);
     }
 
-    // Wall collision boundaries
+    // Invisible wall collision boundaries at room edges
     // Left wall
     const leftWallBody = RAPIER.RigidBodyDesc.fixed()
       .setTranslation(this.origin.x - roomWidth / 2, this.origin.y + roomHeight / 2, this.origin.z);
     const leftBody = world.createRigidBody(leftWallBody);
-    world.createCollider(RAPIER.ColliderDesc.cuboid(1, roomHeight / 2, roomDepth / 2), leftBody);
+    world.createCollider(RAPIER.ColliderDesc.cuboid(0.5, roomHeight / 2, roomDepth / 2), leftBody);
     this.addBody(leftBody);
 
     // Right wall
     const rightWallBody = RAPIER.RigidBodyDesc.fixed()
       .setTranslation(this.origin.x + roomWidth / 2, this.origin.y + roomHeight / 2, this.origin.z);
     const rightBody = world.createRigidBody(rightWallBody);
-    world.createCollider(RAPIER.ColliderDesc.cuboid(1, roomHeight / 2, roomDepth / 2), rightBody);
+    world.createCollider(RAPIER.ColliderDesc.cuboid(0.5, roomHeight / 2, roomDepth / 2), rightBody);
     this.addBody(rightBody);
   }
 
@@ -400,10 +339,10 @@ export class Level7 extends LevelChunk {
   ): void {
     const chevronPositions: number[] = [];
     const chevronHeight = 6;
-    const chevronWidth = 4;
+    const chevronWidth = 3;
     const direction = facingRight ? 1 : -1;
 
-    // Create V-shape
+    // Create V-shape pointing inward
     chevronPositions.push(
       x, y - chevronHeight / 2, z,
       x + chevronWidth * direction, y, z,
@@ -420,6 +359,9 @@ export class Level7 extends LevelChunk {
       transparent: true,
       opacity: 1.0,
       resolution: new THREE.Vector2(window.innerWidth, window.innerHeight),
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
     
     const chevron = new LineSegments2(chevronGeo, chevronMat);
@@ -428,22 +370,6 @@ export class Level7 extends LevelChunk {
     scene.add(chevron);
     this.objects.push(chevron);
     this.lineMaterials.push(chevronMat);
-
-    // Glow effect (emissive box behind chevron)
-    const glowGeo = new THREE.BoxGeometry(0.3, chevronHeight * 0.8, 0.2);
-    const glowMat = new THREE.MeshBasicMaterial({
-      color: color,
-      transparent: true,
-      opacity: 0.3,
-    });
-    const glow = new THREE.Mesh(glowGeo, glowMat);
-    glow.position.set(
-      this.origin.x + x + chevronWidth * direction * 0.5,
-      this.origin.y + y,
-      this.origin.z + z - 0.5
-    );
-    scene.add(glow);
-    this.objects.push(glow);
   }
 
   /**
@@ -476,7 +402,7 @@ export class Level7 extends LevelChunk {
     const bodyDesc = RAPIER.RigidBodyDesc.fixed()
       .setTranslation(this.origin.x, this.origin.y + roomHeight / 2, this.origin.z + backZ);
     const body = world.createRigidBody(bodyDesc);
-    world.createCollider(RAPIER.ColliderDesc.cuboid(roomWidth / 2, roomHeight / 2, 1), body);
+    world.createCollider(RAPIER.ColliderDesc.cuboid(roomWidth / 2, roomHeight / 2, 0.5), body);
     this.addBody(body);
 
     // Horizontal accent lines on back wall
@@ -497,6 +423,9 @@ export class Level7 extends LevelChunk {
       transparent: true,
       opacity: 0.6,
       resolution: new THREE.Vector2(window.innerWidth, window.innerHeight),
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
     
     const accents = new LineSegments2(accentGeo, accentMat);
@@ -517,10 +446,10 @@ export class Level7 extends LevelChunk {
     baseColor: number,
     accentColor: number
   ): void {
-    // Large central block in the distance
+    // Large central block - positioned right behind the exit portal
     const centerBlock = createTronBlock(
-      new THREE.Vector3(0, 4, -roomDepth / 2 + 15).add(this.origin),
-      new THREE.Vector3(20, 8, 10),
+      new THREE.Vector3(0, 4, -roomDepth / 2 + 10).add(this.origin),
+      new THREE.Vector3(16, 8, 6),
       {
         edgeColor: accentColor,
         baseColor: baseColor,
@@ -532,84 +461,6 @@ export class Level7 extends LevelChunk {
     this.objects.push(centerBlock.mesh);
     if (centerBlock.body) this.bodies.push(centerBlock.body);
     if (centerBlock.lineMaterials) this.lineMaterials.push(...centerBlock.lineMaterials);
-
-    // Smaller blocks on sides
-    const leftSmall = createTronBlock(
-      new THREE.Vector3(-15, 2, -roomDepth / 2 + 20).add(this.origin),
-      new THREE.Vector3(6, 4, 6),
-      {
-        edgeColor: accentColor,
-        baseColor: baseColor,
-        world,
-      }
-    );
-    scene.add(leftSmall.mesh);
-    this.objects.push(leftSmall.mesh);
-    if (leftSmall.body) this.bodies.push(leftSmall.body);
-    if (leftSmall.lineMaterials) this.lineMaterials.push(...leftSmall.lineMaterials);
-
-    const rightSmall = createTronBlock(
-      new THREE.Vector3(15, 2, -roomDepth / 2 + 20).add(this.origin),
-      new THREE.Vector3(6, 4, 6),
-      {
-        edgeColor: accentColor,
-        baseColor: baseColor,
-        world,
-      }
-    );
-    scene.add(rightSmall.mesh);
-    this.objects.push(rightSmall.mesh);
-    if (rightSmall.body) this.bodies.push(rightSmall.body);
-    if (rightSmall.lineMaterials) this.lineMaterials.push(...rightSmall.lineMaterials);
-  }
-
-  /**
-   * Create side decorative elements
-   */
-  private createSideDecorations(
-    scene: THREE.Scene,
-    world: RAPIER.World,
-    roomWidth: number,
-    roomDepth: number,
-    cyanColor: number,
-    orangeColor: number,
-    baseColor: number
-  ): void {
-    // Alternating cyan and orange blocks along the walls
-    for (let i = 0; i < 6; i++) {
-      const z = 40 - i * 18;
-      const color = i % 2 === 0 ? cyanColor : orangeColor;
-
-      // Left side small blocks
-      const leftDeco = createTronBlock(
-        new THREE.Vector3(-roomWidth / 2 + 3, 1.5, z).add(this.origin),
-        new THREE.Vector3(4, 3, 4),
-        {
-          edgeColor: color,
-          baseColor: baseColor,
-          world,
-        }
-      );
-      scene.add(leftDeco.mesh);
-      this.objects.push(leftDeco.mesh);
-      if (leftDeco.body) this.bodies.push(leftDeco.body);
-      if (leftDeco.lineMaterials) this.lineMaterials.push(...leftDeco.lineMaterials);
-
-      // Right side small blocks
-      const rightDeco = createTronBlock(
-        new THREE.Vector3(roomWidth / 2 - 3, 1.5, z).add(this.origin),
-        new THREE.Vector3(4, 3, 4),
-        {
-          edgeColor: color,
-          baseColor: baseColor,
-          world,
-        }
-      );
-      scene.add(rightDeco.mesh);
-      this.objects.push(rightDeco.mesh);
-      if (rightDeco.body) this.bodies.push(rightDeco.body);
-      if (rightDeco.lineMaterials) this.lineMaterials.push(...rightDeco.lineMaterials);
-    }
   }
 
   /**

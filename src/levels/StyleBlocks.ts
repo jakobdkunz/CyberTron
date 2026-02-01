@@ -9,6 +9,32 @@ import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeome
  * Each function creates a visually distinct block style
  */
 
+/**
+ * Create a LineMaterial configured for edge/decoration lines.
+ * Uses polygonOffset to prevent z-fighting with nearby surfaces at distance.
+ * 
+ * @param color - Line color (hex)
+ * @param linewidth - Line width in pixels (default: 2)
+ * @param opacity - Line opacity 0-1 (default: 1.0)
+ */
+export function createEdgeLineMaterial(
+  color: number,
+  linewidth: number = 2,
+  opacity: number = 1.0
+): LineMaterial {
+  return new LineMaterial({
+    color,
+    linewidth,
+    transparent: opacity < 1.0,
+    opacity,
+    resolution: new THREE.Vector2(window.innerWidth, window.innerHeight),
+    // Polygon offset prevents z-fighting with coplanar surfaces at distance
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
+  });
+}
+
 export interface StyleBlockResult {
   mesh: THREE.Group | THREE.Mesh;
   body?: RAPIER.RigidBody;
@@ -135,6 +161,9 @@ export function createTronBlock(
     transparent: true,
     opacity: 1.0,
     resolution: new THREE.Vector2(window.innerWidth, window.innerHeight),
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
   });
   const edgeLines = new LineSegments2(lineGeo, edgeMat);
   edgeLines.computeLineDistances();
@@ -148,7 +177,8 @@ export function createTronBlock(
     const bodyDesc = RAPIER.RigidBodyDesc.fixed()
       .setTranslation(position.x, position.y, position.z);
     body = world.createRigidBody(bodyDesc);
-    // Use a simple box collider (slightly smaller to account for bevel)
+    // Use full box collider - slightly larger than visual at beveled corners
+    // but this prevents camera clipping through the flat faces
     const colliderDesc = RAPIER.ColliderDesc.cuboid(size.x / 2, size.y / 2, size.z / 2);
     world.createCollider(colliderDesc, body);
   }

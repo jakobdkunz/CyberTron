@@ -39,7 +39,7 @@ export class Level5 extends LevelChunk {
   private proximityShrinkingEnabled = false; // Toggle for proximity shrinking on grid portals
 
   constructor() {
-    super(5); // Level ID 5
+    super(0); // Level ID 0 (Portal Stress Test)
   }
 
   /**
@@ -66,7 +66,7 @@ export class Level5 extends LevelChunk {
     // Ground - orange tint
     this.createGround(scene, world, 150, 0x443322);
 
-    // === Entry Portal from Hub (Level 0) ===
+    // === Entry Portal from Hub (Level 1) ===
     this.createBox(
       scene, world,
       new THREE.Vector3(-2.5, 2.5, 20),
@@ -91,7 +91,7 @@ export class Level5 extends LevelChunk {
       new THREE.Vector3(0, 2, 20),
       new THREE.Euler(0, Math.PI, 0),
       0xff8800,
-      { destinationLevelId: 0 }
+      { destinationLevelId: 1 }
     );
 
     // Entry platform
