@@ -30,6 +30,10 @@ export class PerspectiveLineMaterial extends LineMaterial {
     
     super(baseParams);
     
+    // Enable clipping for portal rendering support
+    // Must be set after super() and before shader compilation
+    this.clipping = true;
+    
     this._worldLinewidth = worldLinewidth;
     this._minPixelWidth = minPixelWidth;
     
@@ -38,9 +42,10 @@ export class PerspectiveLineMaterial extends LineMaterial {
     this.uniforms.minPixelWidth = { value: minPixelWidth };
     
     // Custom cache key ensures our shader modifications are included in cache lookup
-    this.customProgramCacheKey = () => 'PerspectiveLineMaterial';
+    // Include clipping state since it affects shader compilation
+    this.customProgramCacheKey = () => `PerspectiveLineMaterial_clip${this.clipping ? '1' : '0'}`;
     
-    // Patch the shader to use hybrid perspective/minimum-width logic
+    // Patch the shader to use hybrid perspective/minimum-width logic and add clipping support
     this.onBeforeCompile = (shader) => {
       // Add our custom uniforms to the shader
       shader.uniforms.worldLinewidth = this.uniforms.worldLinewidth;
@@ -88,6 +93,47 @@ uniform float minPixelWidth;`
 				offset *= finalPixelWidth;
 				offset /= resolution.y;`
       );
+      
+      // === ADD CLIPPING PLANE SUPPORT ===
+      // LineMaterial doesn't include Three.js clipping chunks by default
+      // We need to add them manually for portal rendering to work
+      
+      // Add clipping pars to vertex shader (uniforms and varyings)
+      if (!shader.vertexShader.includes('clipping_planes_pars_vertex')) {
+        shader.vertexShader = shader.vertexShader.replace(
+          'void main() {',
+          `#include <clipping_planes_pars_vertex>
+void main() {`
+        );
+      }
+      
+      // Add clipping calculation at end of vertex shader main
+      // We need to pass clip position to fragment shader
+      if (!shader.vertexShader.includes('clipping_planes_vertex')) {
+        shader.vertexShader = shader.vertexShader.replace(
+          /}\s*$/,
+          `	#include <clipping_planes_vertex>
+}`
+        );
+      }
+      
+      // Add clipping pars to fragment shader (uniforms)
+      if (!shader.fragmentShader.includes('clipping_planes_pars_fragment')) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          'void main() {',
+          `#include <clipping_planes_pars_fragment>
+void main() {`
+        );
+      }
+      
+      // Add clipping test at start of fragment shader main
+      if (!shader.fragmentShader.includes('clipping_planes_fragment')) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          'void main() {',
+          `void main() {
+	#include <clipping_planes_fragment>`
+        );
+      }
     };
     
     // Force shader recompilation
@@ -140,5 +186,6 @@ export function createPerspectiveEdgeMaterial(
     polygonOffset: true,
     polygonOffsetFactor: -4,
     polygonOffsetUnits: -4,
+    // Note: clipping is enabled automatically by PerspectiveLineMaterial constructor
   });
 }

@@ -99,6 +99,13 @@ export class Portal {
   private isFading = false;
   private static readonly FADE_SPEED = 3.0; // Fade duration ~0.33 seconds
 
+  /**
+   * Objects that should be hidden when rendering through this portal's view.
+   * Used to prevent seeing back-face edges of nearby tron blocks through portals.
+   * These objects are hidden when THIS portal is the destination of a portal render.
+   */
+  excludedFromView: THREE.Object3D[] = [];
+
   constructor(
     scene: THREE.Scene,
     position: THREE.Vector3,
@@ -956,5 +963,47 @@ export class Portal {
    */
   getSparkDensity(): number {
     return this.sparkDensity;
+  }
+
+  /**
+   * Add an object to be hidden when rendering through this portal's view.
+   * Useful for hiding back-face edges of tron blocks near portal entrances.
+   * @param object The object to hide during portal renders
+   */
+  addExcludedFromView(object: THREE.Object3D): void {
+    if (!this.excludedFromView.includes(object)) {
+      this.excludedFromView.push(object);
+    }
+  }
+
+  /**
+   * Remove an object from the exclusion list
+   * @param object The object to remove
+   */
+  removeExcludedFromView(object: THREE.Object3D): void {
+    const index = this.excludedFromView.indexOf(object);
+    if (index !== -1) {
+      this.excludedFromView.splice(index, 1);
+    }
+  }
+
+  /**
+   * Hide all objects excluded from this portal's view
+   * Called before rendering through this portal
+   */
+  hideExcludedObjects(): void {
+    for (const obj of this.excludedFromView) {
+      obj.visible = false;
+    }
+  }
+
+  /**
+   * Show all objects excluded from this portal's view
+   * Called after rendering through this portal
+   */
+  showExcludedObjects(): void {
+    for (const obj of this.excludedFromView) {
+      obj.visible = true;
+    }
   }
 }

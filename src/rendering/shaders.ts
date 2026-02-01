@@ -43,8 +43,20 @@ uniform float opacity;
 varying vec4 vScreenPos;
 
 void main() {
+  // Discard fragments behind the camera (w <= 0 causes projection artifacts)
+  if (vScreenPos.w <= 0.0) {
+    discard;
+  }
+  
   vec2 screenUV = vScreenPos.xy / vScreenPos.w;
   screenUV = screenUV * 0.5 + 0.5;
+  
+  // Discard fragments with UVs outside valid texture range
+  // This prevents sampling garbage at extreme angles when close to portal
+  if (screenUV.x < 0.0 || screenUV.x > 1.0 || screenUV.y < 0.0 || screenUV.y > 1.0) {
+    discard;
+  }
+  
   vec4 texColor = texture2D(portalTexture, screenUV);
   
   // Pass through linear values - gamma correction and dithering

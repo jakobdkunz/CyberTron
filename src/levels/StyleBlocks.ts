@@ -45,6 +45,12 @@ export interface StyleBlockResult {
   body?: RAPIER.RigidBody;
   update?: (dt: number, time: number) => void;
   lineMaterials?: LineMaterial[];
+  /**
+   * Edge lines that can be hidden during portal renders.
+   * Use portal.addExcludedFromView(edgeLines) to prevent seeing
+   * back-face edges through a portal's view.
+   */
+  edgeLines?: THREE.Object3D;
 }
 
 /**
@@ -80,6 +86,13 @@ export interface TronBlockOptions {
   worldLineWidth?: number;   // Edge line width in world units (default: 0.03) - controls perspective scaling
   minPixelWidth?: number;    // Minimum line width in pixels (default: 1.0) - prevents aliasing at distance
   world?: RAPIER.World;      // If provided, creates physics collision
+  /**
+   * If specified, edges on the face in this direction will be split into a separate
+   * object that can be hidden during portal renders. Use this for tron blocks near
+   * portal entrances to prevent seeing back-face edges through the portal.
+   * Example: new THREE.Vector3(0, 0, 1) for the +Z face
+   */
+  portalBackFaceNormal?: THREE.Vector3;
 }
 
 /**
@@ -105,6 +118,7 @@ export function createTronBlock(
     worldLineWidth = 0.03,
     minPixelWidth = 1.0,
     world,
+    portalBackFaceNormal,
   } = options;
 
   const group = new THREE.Group();
@@ -159,10 +173,11 @@ export function createTronBlock(
   const edges = new THREE.EdgesGeometry(baseGeo, 30);
   const edgePositions = edges.attributes.position.array as Float32Array;
   
-  const lineGeo = new LineSegmentsGeometry();
-  lineGeo.setPositions(edgePositions);
-  
-  const edgeMat = new PerspectiveLineMaterial({
+  const lineMaterials: LineMaterial[] = [];
+  let portalExcludedEdges: LineSegments2 | undefined;
+
+  // Helper to create edge material
+  const createEdgeMaterial = () => new PerspectiveLineMaterial({
     color: edgeColor,
     worldLinewidth: worldLineWidth,
     minPixelWidth: minPixelWidth,
@@ -174,11 +189,77 @@ export function createTronBlock(
     polygonOffsetFactor: -4,
     polygonOffsetUnits: -4,
   });
-  const edgeLines = new LineSegments2(lineGeo, edgeMat);
-  edgeLines.computeLineDistances();
-  group.add(edgeLines);
-  
-  const lineMaterials: LineMaterial[] = [edgeMat];
+
+  if (portalBackFaceNormal) {
+    // Split edges into front (always visible) and back (hidden during portal renders)
+    const frontPositions: number[] = [];
+    const backPositions: number[] = [];
+    
+    // Normalize the back face normal
+    const normal = portalBackFaceNormal.clone().normalize();
+    
+    // Calculate the threshold: edges are "back" if both endpoints are beyond this
+    // Use 30% of the half-size in the normal direction as the threshold
+    const halfSize = new THREE.Vector3(size.x / 2, size.y / 2, size.z / 2);
+    const threshold = Math.abs(normal.dot(halfSize)) * 0.3;
+    
+    // Process each edge segment (2 vertices = 6 floats per segment)
+    for (let i = 0; i < edgePositions.length; i += 6) {
+      const p1 = new THREE.Vector3(edgePositions[i], edgePositions[i + 1], edgePositions[i + 2]);
+      const p2 = new THREE.Vector3(edgePositions[i + 3], edgePositions[i + 4], edgePositions[i + 5]);
+      
+      // Project both endpoints onto the normal direction
+      const proj1 = p1.dot(normal);
+      const proj2 = p2.dot(normal);
+      
+      // Edge is on the back face if BOTH endpoints are beyond the threshold
+      const isBackEdge = proj1 > threshold && proj2 > threshold;
+      
+      if (isBackEdge) {
+        backPositions.push(
+          edgePositions[i], edgePositions[i + 1], edgePositions[i + 2],
+          edgePositions[i + 3], edgePositions[i + 4], edgePositions[i + 5]
+        );
+      } else {
+        frontPositions.push(
+          edgePositions[i], edgePositions[i + 1], edgePositions[i + 2],
+          edgePositions[i + 3], edgePositions[i + 4], edgePositions[i + 5]
+        );
+      }
+    }
+    
+    // Create front edges (always visible)
+    if (frontPositions.length > 0) {
+      const frontGeo = new LineSegmentsGeometry();
+      frontGeo.setPositions(frontPositions);
+      const frontMat = createEdgeMaterial();
+      const frontLines = new LineSegments2(frontGeo, frontMat);
+      frontLines.computeLineDistances();
+      group.add(frontLines);
+      lineMaterials.push(frontMat);
+    }
+    
+    // Create back edges (hidden during portal renders)
+    if (backPositions.length > 0) {
+      const backGeo = new LineSegmentsGeometry();
+      backGeo.setPositions(backPositions);
+      const backMat = createEdgeMaterial();
+      const backLines = new LineSegments2(backGeo, backMat);
+      backLines.computeLineDistances();
+      group.add(backLines);
+      lineMaterials.push(backMat);
+      portalExcludedEdges = backLines;
+    }
+  } else {
+    // No portal back face specified - create single edge lines object as before
+    const lineGeo = new LineSegmentsGeometry();
+    lineGeo.setPositions(edgePositions);
+    const edgeMat = createEdgeMaterial();
+    const edgeLines = new LineSegments2(lineGeo, edgeMat);
+    edgeLines.computeLineDistances();
+    group.add(edgeLines);
+    lineMaterials.push(edgeMat);
+  }
 
   // Create physics collision if world is provided
   let body: RAPIER.RigidBody | undefined;
@@ -195,7 +276,8 @@ export function createTronBlock(
   return { 
     mesh: group,
     body,
-    lineMaterials
+    lineMaterials,
+    edgeLines: portalExcludedEdges, // Only back-face edges for portal exclusion
   };
 }
 

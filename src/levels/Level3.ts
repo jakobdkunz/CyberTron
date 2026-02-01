@@ -90,7 +90,19 @@ export class Level3 extends LevelChunk {
 
     const startPlatformZ = levelLength / 2 - 12; // Z = 88 in local coords (moved away from wall)
 
+    // === ENTRY PORTAL ===
+    // Created first so we can link the platform's back-face edges to it
+    const entryPortalRadius = 3.75;
+    const entryPortal = this.addPortal(
+      scene, world,
+      new THREE.Vector3(0, entryPortalRadius + 1, startPlatformZ + 5),
+      new THREE.Euler(0, Math.PI, 0),
+      this.colors.greenPrimary,
+      { destinationLevelId: 2, radius: entryPortalRadius }
+    );
+
     // === STARTING PLATFORM (green) ===
+    // The +Z face edges are excluded from portal view since they're behind the entry portal
     const startPlatform = createTronBlock(
       new THREE.Vector3(0, platformHeight - 1, startPlatformZ).add(this.origin),
       new THREE.Vector3(16, 2, 16),
@@ -99,6 +111,8 @@ export class Level3 extends LevelChunk {
         baseColor: this.colors.darkGreen,
         bevelSize: standardBevel,
         world,
+        // Entry portal faces -Z, so +Z face edges should be hidden during portal render
+        portalBackFaceNormal: new THREE.Vector3(0, 0, 1),
       }
     );
     scene.add(startPlatform.mesh);
@@ -106,15 +120,11 @@ export class Level3 extends LevelChunk {
     if (startPlatform.body) this.bodies.push(startPlatform.body);
     if (startPlatform.lineMaterials) this.lineMaterials.push(...startPlatform.lineMaterials);
 
-    // === ENTRY PORTAL ===
-    const entryPortalRadius = 3.75;
-    this.addPortal(
-      scene, world,
-      new THREE.Vector3(0, entryPortalRadius + 1, startPlatformZ + 5),
-      new THREE.Euler(0, Math.PI, 0),
-      this.colors.greenPrimary,
-      { destinationLevelId: 2, radius: entryPortalRadius }
-    );
+    // Link the platform's back-face edge lines to the entry portal
+    // Only the +Z face edges will be hidden when viewing through the portal
+    if (startPlatform.edgeLines) {
+      entryPortal.addExcludedFromView(startPlatform.edgeLines);
+    }
 
     // === PIT WALLS ===
     this.createPitWalls(scene, world, levelWidth, levelLength, pitDepth);

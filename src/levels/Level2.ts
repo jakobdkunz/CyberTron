@@ -102,9 +102,6 @@ export class Level2 extends LevelChunk {
     // === BACK WALL (far end of corridor) ===
     this.createBackWall(scene, world, roomWidth, roomDepth, roomHeight, yellowOrange, darkTeal);
 
-    // === CENTER STRUCTURE (the dark shape in the distance) ===
-    this.createCenterStructure(scene, world, roomDepth, darkTeal, cyanGlow);
-
     // === ENTRY PORTAL from Hub (Level 1) ===
     const entryZ = roomDepth / 2 - 5;
     
@@ -138,6 +135,10 @@ export class Level2 extends LevelChunk {
         expansionDistance: 90, // Triple the default (30 * 3) - visible from far away
       }
     );
+
+    // === CENTER STRUCTURE (the dark shape in the distance) ===
+    // Created after exit portal so we can link its edge lines
+    this.createCenterStructure(scene, world, roomDepth, darkTeal, cyanGlow, this.exitPortal);
   }
 
   /**
@@ -534,15 +535,18 @@ export class Level2 extends LevelChunk {
 
   /**
    * Create the central dark structure (like the shape in the distance)
+   * @param exitPortal - The exit portal to link edge lines to (prevents seeing back-face edges through portal)
    */
   private createCenterStructure(
     scene: THREE.Scene,
     world: RAPIER.World,
     roomDepth: number,
     baseColor: number,
-    accentColor: number
+    accentColor: number,
+    exitPortal: Portal
   ): void {
     // Large central block - positioned right behind the exit portal
+    // Exit portal faces +Z, so the -Z face edges (behind the portal) should be excluded
     const centerBlock = createTronBlock(
       new THREE.Vector3(0, 4, -roomDepth / 2 + 11).add(this.origin),
       new THREE.Vector3(16, 8, 6),
@@ -551,12 +555,20 @@ export class Level2 extends LevelChunk {
         baseColor: baseColor,
         bevelSize: 0.4,
         world,
+        // Exit portal faces +Z, so -Z face edges should be hidden during portal render
+        portalBackFaceNormal: new THREE.Vector3(0, 0, -1),
       }
     );
     scene.add(centerBlock.mesh);
     this.objects.push(centerBlock.mesh);
     if (centerBlock.body) this.bodies.push(centerBlock.body);
     if (centerBlock.lineMaterials) this.lineMaterials.push(...centerBlock.lineMaterials);
+
+    // Link the center block's back-face edge lines to the exit portal
+    // Only the -Z face edges will be hidden when viewing through the portal from Level 3
+    if (centerBlock.edgeLines) {
+      exitPortal.addExcludedFromView(centerBlock.edgeLines);
+    }
   }
 
   /**

@@ -25,16 +25,10 @@ export class PortalRenderer {
   
   // Max resolution cap (for quality settings)
   private maxResolution = RES_HIGH;
-  
-  // Reusable clip plane for portal rendering
-  private portalClipPlane = new THREE.Plane();
 
   constructor(renderer: THREE.WebGLRenderer, mainCamera: THREE.PerspectiveCamera) {
     this.renderer = renderer;
     this.mainCamera = mainCamera;
-    
-    // Enable clipping planes for portal rendering
-    this.renderer.localClippingEnabled = true;
   }
 
   /**
@@ -171,21 +165,11 @@ export class PortalRenderer {
     const camToSrcPortal = srcPos.clone().sub(this.mainCamera.position);
     const distToSrcPortal = Math.abs(camToSrcPortal.dot(srcNormal));
     
-    // Get destination portal normal (pointing toward camera)
-    const dstNormal = new THREE.Vector3(0, 0, 1).applyQuaternion(dstQuat);
-    
     // Use oblique clipping when far enough (good depth precision at distance)
-    // Use fragment-level clipping when close (avoids depth precision issues)
-    const useObliqueClipping = distToSrcPortal > 3.0;
-    
-    if (useObliqueClipping) {
+    // When close, skip oblique clipping to avoid depth precision issues (wireframe artifacts)
+    // Objects behind the portal may show through when close, but this is the trade-off
+    if (distToSrcPortal > 3) {
       this.applyObliqueClipping(portalCam, dstPos, dstQuat);
-    } else {
-      // Set up a clipping plane at the destination portal surface
-      // The portal normal points "outward" (the direction you exit/look)
-      // We want to clip objects behind the portal, which is the negative side
-      this.portalClipPlane.setFromNormalAndCoplanarPoint(dstNormal, dstPos);
-      this.renderer.clippingPlanes = [this.portalClipPlane];
     }
 
     const allPortalsList: Portal[] = allPortals || [portal, dest];
@@ -216,15 +200,14 @@ export class PortalRenderer {
       }
     }
 
+    // Hide objects excluded from the destination portal's view
+    // (e.g., back-face edges of tron blocks near the portal entrance)
+    dest.hideExcludedObjects();
+
     // Render to portal's render target
     this.renderer.setRenderTarget(portal.renderTarget);
     this.renderer.clear(true, true, true);
     this.renderer.render(scene, portalCam);
-    
-    // Clear clipping planes after render
-    if (this.renderer.clippingPlanes.length > 0) {
-      this.renderer.clippingPlanes = [];
-    }
 
     // Restore visibility for all portals (border hidden by default - particles create the visual)
     for (const p of allPortalsList) {
@@ -233,6 +216,9 @@ export class PortalRenderer {
       const sparks = p.getSparkSystem();
       if (sparks) sparks.visible = true;
     }
+
+    // Restore objects excluded from the destination portal's view
+    dest.showExcludedObjects();
 
     // Update texture reference
     portal.material.uniforms.portalTexture.value = portal.renderTarget.texture;
