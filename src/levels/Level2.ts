@@ -546,7 +546,7 @@ export class Level2 extends LevelChunk {
     exitPortal: Portal
   ): void {
     // Large central block - positioned right behind the exit portal
-    // Exit portal faces +Z, so the -Z face edges (behind the portal) should be excluded
+    // The +Z face is closest to the portal, so those edges should be excluded
     const centerBlock = createTronBlock(
       new THREE.Vector3(0, 4, -roomDepth / 2 + 11).add(this.origin),
       new THREE.Vector3(16, 8, 6),
@@ -555,8 +555,8 @@ export class Level2 extends LevelChunk {
         baseColor: baseColor,
         bevelSize: 0.4,
         world,
-        // Exit portal faces +Z, so -Z face edges should be hidden during portal render
-        portalBackFaceNormal: new THREE.Vector3(0, 0, -1),
+        // +Z face is closest to the exit portal, hide those edges during portal render
+        portalBackFaceNormal: new THREE.Vector3(0, 0, 1),
       }
     );
     scene.add(centerBlock.mesh);
@@ -564,8 +564,8 @@ export class Level2 extends LevelChunk {
     if (centerBlock.body) this.bodies.push(centerBlock.body);
     if (centerBlock.lineMaterials) this.lineMaterials.push(...centerBlock.lineMaterials);
 
-    // Link the center block's back-face edge lines to the exit portal
-    // Only the -Z face edges will be hidden when viewing through the portal from Level 3
+    // Link the center block's edge lines to the exit portal
+    // Only the +Z face edges (closest to portal) will be hidden when viewing through the portal
     if (centerBlock.edgeLines) {
       exitPortal.addExcludedFromView(centerBlock.edgeLines);
     }
