@@ -874,12 +874,13 @@ export class Game {
         // Check for slowdown tutorial trigger in Level 3 (halfway point)
         this.checkSlowdownTutorial();
 
-        // Trigger fade-in effect for portal meshes (except the exit portal)
+        // Trigger fade-in effect for portal meshes (except the portal pair we just used)
         // portal = entrance (what we walked into)
         // portal.destination = exit (where we came out, now behind us)
-        // The exit should NOT fade since we just came through it
+        // Neither the exit NOR the entrance should fade - they're a linked pair
+        // Without this, walking backwards after teleport shows entrance fading through exit
         for (const p of portals) {
-          if (p !== portal.destination) {
+          if (p !== portal && p !== portal.destination) {
             p.startFadeIn();
           }
         }
