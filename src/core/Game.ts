@@ -38,7 +38,6 @@ export class Game {
   private signpostMessage: HTMLElement;
   private pauseHint: HTMLElement;
   private pauseOverlay: HTMLElement;
-  private resumeBtn: HTMLElement;
   private qualityBtns: NodeListOf<HTMLElement>;
   private currentSignpostMessage: string | null = null; // Currently displayed signpost message
   private isPaused = false; // Game pause state
@@ -136,7 +135,6 @@ export class Game {
     this.signpostMessage = null!;
     this.pauseHint = null!;
     this.pauseOverlay = null!;
-    this.resumeBtn = null!;
     this.qualityBtns = null!;
   }
 
@@ -184,7 +182,6 @@ export class Game {
     this.signpostMessage = document.getElementById('signpost-message')!;
     this.pauseHint = document.getElementById('pause-hint')!;
     this.pauseOverlay = document.getElementById('pause-overlay')!;
-    this.resumeBtn = document.getElementById('resume-btn')!;
     this.qualityBtns = document.querySelectorAll('.quality-btn') as NodeListOf<HTMLElement>;
 
     // Setup input
