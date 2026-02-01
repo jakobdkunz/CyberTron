@@ -5,6 +5,7 @@ import { createTronBlock } from './StyleBlocks';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+import { PerspectiveLineMaterial } from '../rendering/PerspectiveLineMaterial';
 import { PLAYER_HEIGHT, LEVEL_SPACING } from '../types';
 
 /**
@@ -278,9 +279,11 @@ export class Level3 extends LevelChunk {
 
     const ceilingGeo = new LineSegmentsGeometry();
     ceilingGeo.setPositions(ceilingPositions);
-    const ceilingMat = new LineMaterial({
+    const ceilingMat = new PerspectiveLineMaterial({
       color: this.colors.greenPrimary,
-      linewidth: 3,
+      worldLinewidth: 0.05,
+      minPixelWidth: 1.0,
+      linewidth: 2, // Fallback if shader patch doesn't apply
       transparent: true,
       opacity: 0.8,
       resolution: new THREE.Vector2(window.innerWidth, window.innerHeight),
@@ -304,9 +307,11 @@ export class Level3 extends LevelChunk {
 
     const pitGeo = new LineSegmentsGeometry();
     pitGeo.setPositions(pitPositions);
-    const pitMat = new LineMaterial({
+    const pitMat = new PerspectiveLineMaterial({
       color: 0xff2222,
-      linewidth: 3,
+      worldLinewidth: 0.05,
+      minPixelWidth: 1.0,
+      linewidth: 2, // Fallback if shader patch doesn't apply
       transparent: true,
       opacity: 0.8,
       resolution: new THREE.Vector2(window.innerWidth, window.innerHeight),
@@ -347,9 +352,11 @@ export class Level3 extends LevelChunk {
       
       const segmentGeo = new LineSegmentsGeometry();
       segmentGeo.setPositions(segmentPositions);
-      const segmentMat = new LineMaterial({
+      const segmentMat = new PerspectiveLineMaterial({
         color: segmentColor.getHex(),
-        linewidth: 3,
+        worldLinewidth: 0.05,
+        minPixelWidth: 1.0,
+        linewidth: 2, // Fallback if shader patch doesn't apply
         transparent: true,
         opacity: 0.8,
         resolution: new THREE.Vector2(window.innerWidth, window.innerHeight),

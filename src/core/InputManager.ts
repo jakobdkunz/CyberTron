@@ -7,10 +7,64 @@ export class InputManager {
   private mouse = { x: 0, y: 0 };
   private mouseButtons: Record<number, boolean> = {};
   private _isLocked = false;
+  private _wasJustUnlocked = false; // True for one frame after pointer lock is lost
+  private _wasJustLocked = false; // True for one frame after pointer lock is acquired
   private _sensitivityMultiplier = 1.0;
+  private canvas: HTMLCanvasElement | null = null;
+  private _autoLockOnClick = true; // Whether clicking canvas should request pointer lock
 
   get isLocked(): boolean {
     return this._isLocked;
+  }
+
+  /**
+   * Returns true only on the first check after pointer lock was lost
+   * Useful for detecting ESC press since browser exits lock before key event
+   */
+  wasJustUnlocked(): boolean {
+    if (this._wasJustUnlocked) {
+      this._wasJustUnlocked = false;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Returns true only on the first check after pointer lock was acquired
+   */
+  wasJustLocked(): boolean {
+    if (this._wasJustLocked) {
+      this._wasJustLocked = false;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Enable or disable automatic pointer lock on canvas click
+   */
+  setAutoLockOnClick(enabled: boolean): void {
+    this._autoLockOnClick = enabled;
+  }
+
+  /**
+   * Request pointer lock on the canvas
+   */
+  requestPointerLock(): void {
+    if (this.canvas) {
+      this.canvas.requestPointerLock().catch(() => {
+        // Ignore errors - can fail if user exits lock before request completes
+      });
+    }
+  }
+
+  /**
+   * Release pointer lock
+   */
+  exitPointerLock(): void {
+    if (document.pointerLockElement) {
+      document.exitPointerLock();
+    }
   }
 
   get rotation(): { x: number; y: number } {
@@ -84,12 +138,28 @@ export class InputManager {
       e.preventDefault();
     });
 
+    // Store canvas reference for manual pointer lock control
+    this.canvas = canvas;
+
     canvas.addEventListener('click', () => {
-      canvas.requestPointerLock();
+      if (this._autoLockOnClick) {
+        canvas.requestPointerLock().catch(() => {
+          // Ignore - browser may have ~1s cooldown after ESC
+        });
+      }
     });
 
     document.addEventListener('pointerlockchange', () => {
+      const wasLocked = this._isLocked;
       this._isLocked = document.pointerLockElement === canvas;
+      // Track when we just lost the lock (e.g., user pressed ESC)
+      if (wasLocked && !this._isLocked) {
+        this._wasJustUnlocked = true;
+      }
+      // Track when we just acquired the lock
+      if (!wasLocked && this._isLocked) {
+        this._wasJustLocked = true;
+      }
     });
   }
 

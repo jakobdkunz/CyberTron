@@ -1,10 +1,13 @@
 import * as THREE from 'three';
 import { Portal } from '../entities/Portal';
 
-// Adaptive resolution thresholds
-const RES_HIGH = 1024;    // 2 or fewer portals
+// Adaptive resolution thresholds (defaults)
+const RES_HIGH = 2048;    // 2 or fewer portals
 const RES_MEDIUM = 1024;  // 3-5 portals
-const RES_LOW = 256;     // 6+ portals
+const RES_LOW = 256;      // 6+ portals
+
+// Callback type for updating line material resolutions
+type ResolutionUpdateCallback = (width: number, height: number) => void;
 
 /**
  * PortalRenderer - Handles rendering portal views to render targets
@@ -15,10 +18,46 @@ export class PortalRenderer {
   private mainCamera: THREE.PerspectiveCamera;
   private frustum = new THREE.Frustum();
   private projScreenMatrix = new THREE.Matrix4();
+  
+  // Callback to update LineMaterial resolutions for portal renders
+  private onResolutionChange: ResolutionUpdateCallback | null = null;
+  private screenResolution = { width: window.innerWidth, height: window.innerHeight };
+  
+  // Max resolution cap (for quality settings)
+  private maxResolution = RES_HIGH;
+  
+  // Reusable clip plane for portal rendering
+  private portalClipPlane = new THREE.Plane();
 
   constructor(renderer: THREE.WebGLRenderer, mainCamera: THREE.PerspectiveCamera) {
     this.renderer = renderer;
     this.mainCamera = mainCamera;
+    
+    // Enable clipping planes for portal rendering
+    this.renderer.localClippingEnabled = true;
+  }
+
+  /**
+   * Set maximum portal render resolution (quality cap)
+   */
+  setMaxResolution(maxRes: number): void {
+    this.maxResolution = maxRes;
+  }
+
+  /**
+   * Set callback for updating line material resolutions during portal renders
+   * This ensures PerspectiveLineMaterial calculates correct widths for render targets
+   */
+  setResolutionUpdateCallback(callback: ResolutionUpdateCallback): void {
+    this.onResolutionChange = callback;
+  }
+
+  /**
+   * Update the stored screen resolution (call on window resize)
+   */
+  setScreenResolution(width: number, height: number): void {
+    this.screenResolution.width = width;
+    this.screenResolution.height = height;
   }
 
   /**
@@ -46,11 +85,16 @@ export class PortalRenderer {
 
   /**
    * Get appropriate resolution based on number of visible portals
+   * Respects the max resolution cap from quality settings
    */
   private getAdaptiveResolution(visibleCount: number): number {
-    if (visibleCount <= 2) return RES_HIGH;
-    if (visibleCount <= 5) return RES_MEDIUM;
-    return RES_LOW;
+    let res: number;
+    if (visibleCount <= 2) res = RES_HIGH;
+    else if (visibleCount <= 5) res = RES_MEDIUM;
+    else res = RES_LOW;
+    
+    // Apply max resolution cap
+    return Math.min(res, this.maxResolution);
   }
 
   /**
@@ -127,11 +171,21 @@ export class PortalRenderer {
     const camToSrcPortal = srcPos.clone().sub(this.mainCamera.position);
     const distToSrcPortal = Math.abs(camToSrcPortal.dot(srcNormal));
     
-    // Only apply oblique clipping if camera is far enough from the portal
-    // Oblique clipping compresses depth range and causes severe precision issues
-    // (wireframe artifacts, see-through geometry) when close or at angles
-    if (distToSrcPortal > 3.0) {
+    // Get destination portal normal (pointing toward camera)
+    const dstNormal = new THREE.Vector3(0, 0, 1).applyQuaternion(dstQuat);
+    
+    // Use oblique clipping when far enough (good depth precision at distance)
+    // Use fragment-level clipping when close (avoids depth precision issues)
+    const useObliqueClipping = distToSrcPortal > 3.0;
+    
+    if (useObliqueClipping) {
       this.applyObliqueClipping(portalCam, dstPos, dstQuat);
+    } else {
+      // Set up a clipping plane at the destination portal surface
+      // The portal normal points "outward" (the direction you exit/look)
+      // We want to clip objects behind the portal, which is the negative side
+      this.portalClipPlane.setFromNormalAndCoplanarPoint(dstNormal, dstPos);
+      this.renderer.clippingPlanes = [this.portalClipPlane];
     }
 
     const allPortalsList: Portal[] = allPortals || [portal, dest];
@@ -166,6 +220,11 @@ export class PortalRenderer {
     this.renderer.setRenderTarget(portal.renderTarget);
     this.renderer.clear(true, true, true);
     this.renderer.render(scene, portalCam);
+    
+    // Clear clipping planes after render
+    if (this.renderer.clippingPlanes.length > 0) {
+      this.renderer.clippingPlanes = [];
+    }
 
     // Restore visibility for all portals (border hidden by default - particles create the visual)
     for (const p of allPortalsList) {
@@ -181,8 +240,6 @@ export class PortalRenderer {
 
   /**
    * Apply oblique near-plane clipping to prevent seeing behind the portal
-   * Note: Only call this when camera is sufficiently far from the portal,
-   * as oblique clipping causes severe depth precision issues when close.
    */
   private applyObliqueClipping(
     cam: THREE.PerspectiveCamera,
@@ -274,6 +331,11 @@ export class PortalRenderer {
     }
     */
 
+    // Update line material resolutions to match portal render target
+    if (this.onResolutionChange && visiblePortals.length > 0) {
+      this.onResolutionChange(resolution, resolution);
+    }
+
     // PASS 2: Re-render portals visible to main camera at depth 0
     // Shows nested portal textures (from pass 1) and particles
     for (const portal of visiblePortals) {
@@ -282,6 +344,11 @@ export class PortalRenderer {
       }
       
       this.renderPortal(portal, scene, resolution, portals, 0);
+    }
+    
+    // Restore resolution for main scene render
+    if (this.onResolutionChange && visiblePortals.length > 0) {
+      this.onResolutionChange(this.screenResolution.width, this.screenResolution.height);
     }
     
     // Call completion hook

@@ -36,7 +36,13 @@ export class Game {
   private tutorialText: HTMLElement;
   private deathFadeOverlay: HTMLElement;
   private signpostMessage: HTMLElement;
+  private pauseHint: HTMLElement;
+  private pauseOverlay: HTMLElement;
+  private resumeBtn: HTMLElement;
+  private qualityBtns: NodeListOf<HTMLElement>;
   private currentSignpostMessage: string | null = null; // Currently displayed signpost message
+  private isPaused = false; // Game pause state
+  private resumeTime = 0; // Timestamp of last resume, used to prevent immediate re-pause
   private hasPlayerMoved = false; // Track if player has ever moved (for tutorial)
   private hasPlayerGrappled = false; // Track if player has ever grappled (for L11 tutorial)
   private shownGrappleTutorial = false; // Track if we've shown the grapple tutorial
@@ -45,6 +51,7 @@ export class Game {
   private shownDoubleJumpTutorial = false; // Track if we've completed the double jump tutorial (L2)
   private doubleJumpTutorialActive = false; // Track if double jump tutorial is currently visible
   private prevCanDoubleJump = true; // Track previous frame's double jump state for detection
+  private tutorialDismissTimeout: ReturnType<typeof setTimeout> | null = null; // Track pending dismiss timeout
   private running = false;
   private wasLeftMouseDown = false; // Track previous frame state for grapple
   
@@ -57,9 +64,11 @@ export class Game {
   private isSlowdown = false;
   private readonly SLOWDOWN_FACTOR = 0.5; // Game runs at 50% speed
   private readonly SLOWDOWN_RANGE_MULTIPLIER = 1.5; // 50% extended grapple range
-  private readonly SLOWDOWN_MAX_CAPACITY = 2.5; // Maximum slowdown duration in seconds
-  private readonly SLOWDOWN_RECHARGE_RATE = 1.2; // Recharge rate when not using slowdown (faster than burn rate of 1.0)
+  private readonly SLOWDOWN_MAX_CAPACITY = 1.7; // Maximum slowdown duration in seconds
+  private readonly SLOWDOWN_RECHARGE_RATE = 0.9; // Recharge rate when not using slowdown (faster than burn rate of 1.0)
+  private readonly SLOWDOWN_RECHARGE_THRESHOLD = 0.35; // Must recharge to 25% before using again after depletion
   private slowdownCapacity = 2.5; // Current slowdown capacity (starts full)
+  private slowdownExhausted = false; // True when capacity hit 0, must recharge to threshold before use
 
   // FPS tracking
   private lastFrameTime = performance.now();
@@ -80,15 +89,24 @@ export class Game {
   // Anti-aliasing toggle
   private aaEnabled = true;
 
-  // Resolution scaling options
+  // Resolution scaling options (for debug R key)
   private readonly RESOLUTION_OPTIONS = [
     { label: '0.5x', scale: 0.5 },
     { label: '0.75x', scale: 0.75 },
     { label: '1x', scale: 1.0 },
     { label: '1.5x', scale: 1.5 },
+    { label: '2x', scale: 2.0 },
     { label: 'Native', scale: -1 }, // -1 means use devicePixelRatio
   ];
-  private resolutionIndex = 3; // Default to 1.5x
+  private resolutionIndex = 4; // Default to 2x (will be set by quality)
+
+  // Quality presets
+  private readonly QUALITY_PRESETS = {
+    low: { resolutionScale: 1.0, maxPortalRes: 1024 },
+    med: { resolutionScale: 1.5, maxPortalRes: 2048 },
+    high: { resolutionScale: -1, maxPortalRes: 2048 }, // -1 = native (devicePixelRatio)
+  };
+  private currentQuality: 'low' | 'med' | 'high' = 'high';
 
   // Post-processing for dithering (reduces color banding)
   private mainRenderTarget: THREE.WebGLRenderTarget = null!;
@@ -116,6 +134,10 @@ export class Game {
     this.tutorialText = null!;
     this.deathFadeOverlay = null!;
     this.signpostMessage = null!;
+    this.pauseHint = null!;
+    this.pauseOverlay = null!;
+    this.resumeBtn = null!;
+    this.qualityBtns = null!;
   }
 
   async init(): Promise<void> {
@@ -160,6 +182,10 @@ export class Game {
     this.tutorialText = document.getElementById('tutorial-text')!;
     this.deathFadeOverlay = document.getElementById('death-fade-overlay')!;
     this.signpostMessage = document.getElementById('signpost-message')!;
+    this.pauseHint = document.getElementById('pause-hint')!;
+    this.pauseOverlay = document.getElementById('pause-overlay')!;
+    this.resumeBtn = document.getElementById('resume-btn')!;
+    this.qualityBtns = document.querySelectorAll('.quality-btn') as NodeListOf<HTMLElement>;
 
     // Setup input
     this.input = new InputManager();
@@ -188,9 +214,13 @@ export class Game {
     this.levelManager.processPendingLevelChanges(); // Process immediately at init
     this.player.currentLevelId = 1;
 
-    // Apply initial resolution scale to newly loaded levels
-    // This ensures LineMaterial gets the correct render resolution
-    this.applyResolutionScale();
+    // Connect portal renderer to level manager for line material resolution updates
+    // This ensures PerspectiveLineMaterial works correctly when rendering portal views
+    this.portalRenderer.setResolutionUpdateCallback((w, h) => this.levelManager.onResize(w, h));
+
+    // Setup pause menu event listeners (after portalRenderer and levelManager are created)
+    // This calls applyQuality which needs both to be initialized
+    this.setupPauseMenu();
 
     // Handle window resize
     window.addEventListener('resize', () => this.onResize());
@@ -290,6 +320,9 @@ export class Game {
     // Update LineMaterial resolution for all loaded levels
     // LineMaterial requires screen resolution for proper line width calculation
     this.levelManager.onResize(renderWidth, renderHeight);
+    
+    // Update portal renderer's screen resolution for restoring after portal renders
+    this.portalRenderer.setScreenResolution(renderWidth, renderHeight);
   }
 
   /**
@@ -298,6 +331,118 @@ export class Game {
   private cycleResolution(): void {
     this.resolutionIndex = (this.resolutionIndex + 1) % this.RESOLUTION_OPTIONS.length;
     this.applyResolutionScale();
+  }
+
+  /**
+   * Apply quality preset
+   */
+  private applyQuality(quality: 'low' | 'med' | 'high'): void {
+    this.currentQuality = quality;
+    const preset = this.QUALITY_PRESETS[quality];
+    
+    // Find the resolution index that matches the preset scale
+    const targetScale = preset.resolutionScale;
+    let foundIndex = this.RESOLUTION_OPTIONS.findIndex(opt => opt.scale === targetScale);
+    if (foundIndex === -1) {
+      // Fallback: find closest match
+      foundIndex = this.RESOLUTION_OPTIONS.findIndex(opt => opt.scale >= targetScale);
+      if (foundIndex === -1) foundIndex = this.RESOLUTION_OPTIONS.length - 1;
+    }
+    this.resolutionIndex = foundIndex;
+    
+    // Apply resolution scale
+    this.applyResolutionScale();
+    
+    // Apply max portal resolution
+    this.portalRenderer.setMaxResolution(preset.maxPortalRes);
+    
+    // Update quality button states
+    this.qualityBtns.forEach(btn => {
+      if (btn.dataset.quality === quality) {
+        btn.classList.add('active');
+      } else {
+        btn.classList.remove('active');
+      }
+    });
+    
+    // Render one frame so quality change is visible while paused
+    if (this.isPaused) {
+      this.renderOneFrame();
+    }
+  }
+
+  /**
+   * Render a single frame (used when paused to show quality changes)
+   */
+  private renderOneFrame(): void {
+    // Show only current level for rendering
+    this.levelManager.showOnlyLevel(this.player.currentLevelId);
+    
+    // Render scene to offscreen target
+    this.renderer.setRenderTarget(this.mainRenderTarget);
+    this.renderer.render(this.scene, this.camera);
+    
+    // Apply dithering post-process to final output
+    this.renderer.setRenderTarget(null);
+    this.renderer.render(this.ditherScene, this.ditherCamera);
+    
+    // Restore all visibility
+    this.levelManager.showAllLevels();
+  }
+
+  /**
+   * Setup pause menu event listeners
+   */
+  private setupPauseMenu(): void {
+    // Resume on canvas click (click passes through overlay to canvas)
+    // This works even if pointer lock fails due to browser's ESC cooldown
+    this.renderer.domElement.addEventListener('click', () => {
+      if (this.isPaused) {
+        this.resumeGame();
+      }
+    });
+    
+    // Quality buttons
+    this.qualityBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        const quality = btn.dataset.quality as 'low' | 'med' | 'high';
+        if (quality) {
+          this.applyQuality(quality);
+        }
+      });
+    });
+    
+    // Apply default quality on startup
+    this.applyQuality(this.currentQuality);
+  }
+
+  /**
+   * Pause the game
+   */
+  private pauseGame(): void {
+    if (this.isPaused) return;
+    this.isPaused = true;
+    
+    // Release pointer lock but keep autoLockOnClick enabled
+    // This allows click-through resume button to work
+    this.input.exitPointerLock();
+    
+    // Show pause menu, hide pause hint
+    this.pauseOverlay.classList.add('visible');
+    this.pauseHint.classList.add('hidden');
+  }
+
+  /**
+   * Resume the game
+   */
+  private resumeGame(): void {
+    if (!this.isPaused) return;
+    this.isPaused = false;
+    this.resumeTime = performance.now(); // Track resume time to prevent immediate re-pause
+    
+    // Hide pause menu, show pause hint
+    this.pauseOverlay.classList.remove('visible');
+    this.pauseHint.classList.remove('hidden');
   }
 
   private animate = (): void => {
@@ -337,6 +482,34 @@ export class Game {
       this.cycleResolution();
     }
 
+    // Handle pause/resume
+    const escPressed = this.input.wasKeyJustPressed('Escape');
+    const justUnlocked = this.input.wasJustUnlocked();
+    const justLocked = this.input.wasJustLocked();
+    // Ignore unlock events within 500ms of resuming to prevent immediate re-pause
+    const recentlyResumed = performance.now() - this.resumeTime < 500;
+    
+    // Resume when pointer lock is acquired while paused (click-through resume button)
+    if (justLocked && this.isPaused) {
+      this.resumeGame();
+    }
+    // Pause when pointer lock is lost (ESC or click away)
+    else if ((escPressed || justUnlocked) && !recentlyResumed && !this.isPaused) {
+      this.pauseGame();
+    }
+
+    // Show/hide pause hint based on pointer lock state
+    if (this.input.isLocked && !this.isPaused) {
+      this.pauseHint.classList.remove('hidden');
+    } else {
+      this.pauseHint.classList.add('hidden');
+    }
+
+    // Skip game updates when paused
+    if (this.isPaused) {
+      return;
+    }
+
     // Track Level 5 key presses (processed after physics)
     const level5AddPressed = this.input.wasKeyJustPressed('Equal');
     const level5RemovePressed = this.input.wasKeyJustPressed('Minus');
@@ -354,41 +527,44 @@ export class Game {
       if (isMoving) {
         this.hasPlayerMoved = true;
         // Turn green, then fade out
-        this.tutorialText.classList.add('success');
-        setTimeout(() => {
-          this.tutorialText.classList.remove('visible');
-        }, 300);
+        this.completeTutorial();
       }
     }
 
     // Handle slowdown (Shift key) with capacity system
     const wantsSlowdown = this.input.isKeyDown('ShiftLeft') || this.input.isKeyDown('ShiftRight');
     
-    // Can only use slowdown if we have capacity
-    this.isSlowdown = wantsSlowdown && this.slowdownCapacity > 0;
+    // Can only use slowdown if we have capacity AND not exhausted (or recharged past threshold)
+    const canUseSlowdown = this.slowdownCapacity > 0 && !this.slowdownExhausted;
+    this.isSlowdown = wantsSlowdown && canUseSlowdown;
     
     if (this.isSlowdown) {
       // Consume capacity (1 second of capacity per real second of slowdown)
       this.slowdownCapacity -= frameDelta / 1000;
-      if (this.slowdownCapacity < 0) this.slowdownCapacity = 0;
+      if (this.slowdownCapacity <= 0) {
+        this.slowdownCapacity = 0;
+        this.slowdownExhausted = true; // Must recharge to threshold before using again
+      }
       
       this.slowdownOverlay.classList.add('active');
-      this.input.setSensitivityMultiplier(0.4); // Lower mouse sensitivity during slowdown
+      this.input.setSensitivityMultiplier(0.55); // Lower mouse sensitivity during slowdown
       
       // Complete slowdown tutorial if it's currently active
       if (this.slowdownTutorialActive) {
         this.slowdownTutorialActive = false;
         this.shownSlowdownTutorial = true; // Only mark as completed when player actually uses SHIFT
-        this.tutorialText.classList.add('success');
-        setTimeout(() => {
-          this.tutorialText.classList.remove('visible');
-        }, 300);
+        this.completeTutorial();
       }
     } else {
       // Recharge capacity when not using slowdown
       this.slowdownCapacity += (frameDelta / 1000) * this.SLOWDOWN_RECHARGE_RATE;
       if (this.slowdownCapacity > this.SLOWDOWN_MAX_CAPACITY) {
         this.slowdownCapacity = this.SLOWDOWN_MAX_CAPACITY;
+      }
+      
+      // Reset exhausted state once we've recharged past the threshold
+      if (this.slowdownExhausted && this.slowdownCapacity >= this.SLOWDOWN_MAX_CAPACITY * this.SLOWDOWN_RECHARGE_THRESHOLD) {
+        this.slowdownExhausted = false;
       }
       
       this.slowdownOverlay.classList.remove('active');
@@ -546,10 +722,7 @@ export class Game {
           // Complete grapple tutorial if shown
           if (this.shownGrappleTutorial && !this.hasPlayerGrappled) {
             this.hasPlayerGrappled = true;
-            this.tutorialText.classList.add('success');
-            setTimeout(() => {
-              this.tutorialText.classList.remove('visible');
-            }, 300);
+            this.completeTutorial();
           }
           
           // Start swing physics - transfers current velocity to swing system
@@ -696,9 +869,7 @@ export class Game {
           // Show grapple tutorial when entering Level 3
           if (newLevelId === 3 && !this.shownGrappleTutorial) {
             this.shownGrappleTutorial = true;
-            this.tutorialText.textContent = 'Click to grapple!';
-            this.tutorialText.classList.remove('success');
-            this.tutorialText.classList.add('visible');
+            this.showTutorial('Click to grapple!');
             this.dismissSignpost(); // Only one message at a time
           }
         }
@@ -734,39 +905,41 @@ export class Game {
     if (this.doubleJumpTutorialActive && didDoubleJump) {
       this.doubleJumpTutorialActive = false;
       this.shownDoubleJumpTutorial = true;
-      this.tutorialText.classList.add('success');
-      setTimeout(() => {
-        this.tutorialText.classList.remove('visible');
-      }, 300);
+      this.completeTutorial();
       return;
     }
     
     // Dismiss tutorial if player leaves Level 2 while it's active
     if (this.doubleJumpTutorialActive && this.player.currentLevelId !== 2) {
       this.doubleJumpTutorialActive = false;
+      if (this.tutorialDismissTimeout) {
+        clearTimeout(this.tutorialDismissTimeout);
+        this.tutorialDismissTimeout = null;
+      }
       this.tutorialText.classList.remove('visible');
       return;
     }
     
-    // Only check in Level 2, and only if tutorial hasn't been completed yet
-    if (this.player.currentLevelId !== 2 || this.shownDoubleJumpTutorial) return;
+    // Only check trigger zone in Level 2
+    if (this.player.currentLevelId !== 2) return;
     
     const level2 = this.levelManager.getLevel<Level2>(2);
     if (!level2) return;
     
-    // Check if player has reached the halfway point (and tutorial isn't already showing)
-    if (level2.isAtDoubleJumpTutorialTrigger(this.player.position.z) && !this.doubleJumpTutorialActive) {
-      // Trigger the portal jump if not already done
+    // Check if player has reached the halfway point
+    if (level2.isAtDoubleJumpTutorialTrigger(this.player.position.z)) {
+      // Always trigger the portal jump when reaching the zone (resets on level reload)
       if (!level2.hasExitPortalJumped()) {
         level2.triggerExitPortalJump();
       }
       
-      this.doubleJumpTutorialActive = true;
-      this.tutorialText.textContent = 'Use SPACE to double jump!';
-      this.tutorialText.classList.remove('success');
-      this.tutorialText.classList.add('visible');
-      this.dismissSignpost(); // Only one message at a time
-      // No auto-dismiss - stays until player double jumps or leaves Level 2
+      // Only show the tutorial text once (never again after completed)
+      if (!this.shownDoubleJumpTutorial && !this.doubleJumpTutorialActive) {
+        this.doubleJumpTutorialActive = true;
+        this.showTutorial('Use SPACE to double jump!');
+        this.dismissSignpost(); // Only one message at a time
+        // No auto-dismiss - stays until player double jumps or leaves Level 2
+      }
     }
   }
 
@@ -777,6 +950,10 @@ export class Game {
     // Dismiss tutorial if player leaves Level 3 while it's active
     if (this.slowdownTutorialActive && this.player.currentLevelId !== 3) {
       this.slowdownTutorialActive = false;
+      if (this.tutorialDismissTimeout) {
+        clearTimeout(this.tutorialDismissTimeout);
+        this.tutorialDismissTimeout = null;
+      }
       this.tutorialText.classList.remove('visible');
       return;
     }
@@ -793,9 +970,7 @@ export class Game {
     // Check if player has reached the halfway point (and tutorial isn't already showing)
     if (level3.isAtSlowdownTutorialTrigger(this.player.position.z) && !this.slowdownTutorialActive) {
       this.slowdownTutorialActive = true;
-      this.tutorialText.textContent = 'Press SHIFT to slow time!';
-      this.tutorialText.classList.remove('success');
-      this.tutorialText.classList.add('visible');
+      this.showTutorial('Press SHIFT to slow time!');
       this.dismissSignpost(); // Only one message at a time
       // No auto-dismiss - stays until player uses SHIFT or leaves Level 3
     }
@@ -808,12 +983,18 @@ export class Game {
     const signposts = this.levelManager.getAllSignposts();
     const playerPos = this.player.position;
     
-    // Find the nearest signpost the player is close to
+    // Get camera look direction
+    const lookDirection = new THREE.Vector3();
+    this.camera.getWorldDirection(lookDirection);
+    
+    // Find the nearest signpost the player is close to and facing
     let nearestMessage: string | null = null;
+    let nearestSignpostColor: number | null = null;
     
     for (const signpost of signposts) {
-      if (signpost.isPlayerNear(playerPos)) {
+      if (signpost.isPlayerNear(playerPos, lookDirection)) {
         nearestMessage = signpost.message;
+        nearestSignpostColor = signpost.accentColor;
         break;
       }
     }
@@ -825,10 +1006,21 @@ export class Game {
       if (nearestMessage) {
         this.signpostMessage.textContent = nearestMessage;
         this.signpostMessage.classList.add('visible');
+        this.signpostMessage.classList.add('signpost-style');
+        // Apply the signpost's accent color as a CSS variable
+        if (nearestSignpostColor !== null) {
+          const colorHex = '#' + nearestSignpostColor.toString(16).padStart(6, '0');
+          this.signpostMessage.style.setProperty('--signpost-color', colorHex);
+        }
         // Dismiss tutorial when showing signpost (only one message at a time)
+        if (this.tutorialDismissTimeout) {
+          clearTimeout(this.tutorialDismissTimeout);
+          this.tutorialDismissTimeout = null;
+        }
         this.tutorialText.classList.remove('visible');
       } else {
         this.signpostMessage.classList.remove('visible');
+        this.signpostMessage.classList.remove('signpost-style');
       }
     }
   }
@@ -841,6 +1033,36 @@ export class Game {
       this.currentSignpostMessage = null;
       this.signpostMessage.classList.remove('visible');
     }
+  }
+
+  /**
+   * Show a tutorial message, clearing any pending dismiss timeout
+   */
+  private showTutorial(message: string): void {
+    // Clear any pending dismiss timeout from a previous tutorial
+    if (this.tutorialDismissTimeout) {
+      clearTimeout(this.tutorialDismissTimeout);
+      this.tutorialDismissTimeout = null;
+    }
+    this.tutorialText.classList.remove('success');
+    this.tutorialText.textContent = message;
+    this.tutorialText.classList.add('visible');
+  }
+
+  /**
+   * Complete a tutorial with success animation, then dismiss after delay
+   */
+  private completeTutorial(): void {
+    // Clear any existing timeout first
+    if (this.tutorialDismissTimeout) {
+      clearTimeout(this.tutorialDismissTimeout);
+    }
+    this.tutorialText.classList.add('success');
+    this.tutorialDismissTimeout = setTimeout(() => {
+      this.tutorialText.classList.remove('visible');
+      this.tutorialText.classList.remove('success');
+      this.tutorialDismissTimeout = null;
+    }, 1200);
   }
 
   private updateHUD(): void {
@@ -880,11 +1102,12 @@ export class Game {
 
       const aaStatus = this.aaEnabled ? 'ON' : 'OFF';
       const resScale = this.RESOLUTION_OPTIONS[this.resolutionIndex].label;
+      const qualityLabel = this.currentQuality.charAt(0).toUpperCase() + this.currentQuality.slice(1);
       
       this.hud.innerHTML = `
         <span style="color: #888">P to hide debug | L: AA | R: Res</span><br>
         <br>
-        FPS: ${this.fps} | Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)}) | AA: ${aaStatus} | Res: ${resScale}<br>
+        FPS: ${this.fps} | Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)}) | Quality: ${qualityLabel} | AA: ${aaStatus} | Res: ${resScale}<br>
         Velocity: (${fmt(vel.x, 2)}, ${fmt(vel.y, 2)}, ${fmt(vel.z, 2)}) | Speed: ${speed}<br>
         Current Level: ${this.player.currentLevelId} | Grapple: ${grappleStatus}<br>
         Loaded Levels: [${loadedLevels}]${level0Section}<br>

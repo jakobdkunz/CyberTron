@@ -3,6 +3,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+import { PerspectiveLineMaterial } from '../rendering/PerspectiveLineMaterial';
 
 /**
  * Style demo blocks for visual exploration
@@ -10,21 +11,25 @@ import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeome
  */
 
 /**
- * Create a LineMaterial configured for edge/decoration lines.
- * Uses polygonOffset to prevent z-fighting with nearby surfaces at distance.
+ * Create a PerspectiveLineMaterial configured for edge/decoration lines.
+ * Lines get thinner with distance (perspective correct) but have a minimum pixel width.
+ * Uses polygonOffset to prevent z-fighting with nearby surfaces.
  * 
  * @param color - Line color (hex)
- * @param linewidth - Line width in pixels (default: 2)
+ * @param worldLinewidth - Line width in world units (default: 0.03)
+ * @param minPixelWidth - Minimum width in pixels (default: 1.0)
  * @param opacity - Line opacity 0-1 (default: 1.0)
  */
 export function createEdgeLineMaterial(
   color: number,
-  linewidth: number = 2,
+  worldLinewidth: number = 0.03,
+  minPixelWidth: number = 1.0,
   opacity: number = 1.0
-): LineMaterial {
-  return new LineMaterial({
+): PerspectiveLineMaterial {
+  return new PerspectiveLineMaterial({
     color,
-    linewidth,
+    worldLinewidth,
+    minPixelWidth,
     transparent: opacity < 1.0,
     opacity,
     resolution: new THREE.Vector2(window.innerWidth, window.innerHeight),
@@ -72,14 +77,15 @@ export interface TronBlockOptions {
   baseColor?: number;        // Tint color for the base (default: 0x0a0a12 near-black)
   emissiveColor?: number;    // Optional emissive glow on the base
   emissiveIntensity?: number;
-  lineWidth?: number;        // Edge line width in pixels (default: 2)
+  worldLineWidth?: number;   // Edge line width in world units (default: 0.03) - controls perspective scaling
+  minPixelWidth?: number;    // Minimum line width in pixels (default: 1.0) - prevents aliasing at distance
   world?: RAPIER.World;      // If provided, creates physics collision
 }
 
 /**
  * Tron-style Block - Dark base with glowing beveled edges
  * Features chamfered corners and prominent edge lighting
- * Uses Line2 for consistent 2px thick lines across all platforms
+ * Uses PerspectiveLineMaterial for lines that scale with distance but don't break up
  * 
  * @param position - World position for the block
  * @param size - Dimensions (width, height, depth)
@@ -96,7 +102,8 @@ export function createTronBlock(
     baseColor = 0x0a0a12,
     emissiveColor,
     emissiveIntensity = 0.3,
-    lineWidth = 2,
+    worldLineWidth = 0.03,
+    minPixelWidth = 1.0,
     world,
   } = options;
 
@@ -148,16 +155,18 @@ export function createTronBlock(
   baseMesh.receiveShadow = true;
   group.add(baseMesh);
   
-  // Edge lines using Line2 for consistent width across all platforms
+  // Edge lines using PerspectiveLineMaterial for perspective-correct width with minimum threshold
   const edges = new THREE.EdgesGeometry(baseGeo, 30);
   const edgePositions = edges.attributes.position.array as Float32Array;
   
   const lineGeo = new LineSegmentsGeometry();
   lineGeo.setPositions(edgePositions);
   
-  const edgeMat = new LineMaterial({
+  const edgeMat = new PerspectiveLineMaterial({
     color: edgeColor,
-    linewidth: lineWidth,
+    worldLinewidth: worldLineWidth,
+    minPixelWidth: minPixelWidth,
+    linewidth: 2, // Fallback if shader patch doesn't apply
     transparent: true,
     opacity: 1.0,
     resolution: new THREE.Vector2(window.innerWidth, window.innerHeight),
@@ -169,7 +178,7 @@ export function createTronBlock(
   edgeLines.computeLineDistances();
   group.add(edgeLines);
   
-  const lineMaterials = [edgeMat];
+  const lineMaterials: LineMaterial[] = [edgeMat];
 
   // Create physics collision if world is provided
   let body: RAPIER.RigidBody | undefined;

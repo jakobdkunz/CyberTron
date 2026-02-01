@@ -29,10 +29,12 @@ export class Level2 extends LevelChunk {
   }
 
   /**
-   * Override unload to clean up Level7-specific state
+   * Override unload to clean up Level2-specific state
    */
   unload(scene: THREE.Scene, world: RAPIER.World): void {
     this.lineMaterials = [];
+    this.exitPortal = null;
+    this.exitPortalJumped = false; // Reset so portal can jump again when level reloads
     super.unload(scene, world);
   }
 

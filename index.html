@@ -20,10 +20,12 @@
         left: 10px;
         color: #0f0;
         pointer-events: none;
-        background: rgba(0, 0, 0, 0.5);
-        padding: 10px;
         font-size: 12px;
         line-height: 1.4;
+      }
+      #hud:not(:empty) {
+        background: rgba(0, 0, 0, 0.5);
+        padding: 10px;
       }
       #crosshair {
         position: absolute;
@@ -157,9 +159,9 @@
         bottom: -100px;
         left: 50%;
         transform: translateX(-50%);
-        padding: 16px 32px;
-        background: rgba(0, 0, 0, 0.85);
-        border: 2px solid rgba(0, 255, 204, 0.6);
+        padding: 18px 36px;
+        background: rgba(8, 12, 18, 0.92);
+        border: none;
         border-radius: 8px;
         color: #ffffff;
         font-size: 24px;
@@ -169,20 +171,68 @@
         opacity: 0;
         transition: bottom 0.4s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.3s ease, color 0.3s ease;
         box-shadow: 
-          0 0 20px rgba(0, 255, 204, 0.3),
-          inset 0 0 30px rgba(0, 255, 204, 0.05);
+          0 0 25px rgba(0, 212, 170, 0.15),
+          0 0 25px rgba(255, 107, 53, 0.1);
         max-width: 80%;
+        overflow: visible;
+      }
+      /* Animated gradient border */
+      .message-box::before {
+        content: '';
+        position: absolute;
+        inset: -2px;
+        border-radius: 10px;
+        background: conic-gradient(
+          from var(--border-angle, 0deg),
+          #ff6b35 0deg,
+          #00d4aa 120deg,
+          #00b4d8 240deg,
+          #ff6b35 360deg
+        );
+        -webkit-mask: 
+          linear-gradient(#fff 0 0) content-box, 
+          linear-gradient(#fff 0 0);
+        -webkit-mask-composite: xor;
+        mask-composite: exclude;
+        padding: 2px;
+        pointer-events: none;
+        animation: border-rotate 4s linear infinite;
+      }
+      @keyframes border-rotate {
+        to {
+          --border-angle: 360deg;
+        }
+      }
+      @property --border-angle {
+        syntax: '<angle>';
+        initial-value: 0deg;
+        inherits: false;
       }
       .message-box.visible {
-        bottom: 120px;
+        bottom: 30%;
         opacity: 1;
       }
       .message-box.success {
-        color: #22cc44;
-        border-color: rgba(34, 204, 68, 0.6);
+        color: #00d4aa;
         box-shadow: 
-          0 0 20px rgba(34, 204, 68, 0.3),
-          inset 0 0 30px rgba(34, 204, 68, 0.05);
+          0 0 25px rgba(0, 212, 170, 0.25);
+      }
+      .message-box.success::before {
+        background: conic-gradient(
+          from var(--border-angle, 0deg),
+          #00d4aa 0deg,
+          #00b4d8 180deg,
+          #00d4aa 360deg
+        );
+      }
+      /* Signpost messages use the signpost's color */
+      .message-box.signpost-style {
+        --signpost-color: #00ffcc;
+        box-shadow: 0 0 25px color-mix(in srgb, var(--signpost-color) 25%, transparent);
+      }
+      .message-box.signpost-style::before {
+        background: var(--signpost-color);
+        animation: none;
       }
       #death-fade-overlay {
         position: absolute;
@@ -194,12 +244,303 @@
         pointer-events: none;
         opacity: 0;
       }
+      /* Pause hint in top left */
+      #pause-hint {
+        position: absolute;
+        top: 16px;
+        left: 16px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: rgba(255, 255, 255, 0.35);
+        font-size: 14px;
+        font-family: monospace;
+        pointer-events: none;
+        transition: opacity 0.2s ease;
+      }
+      #pause-hint.hidden {
+        opacity: 0;
+      }
+      .key-cap {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 32px;
+        height: 24px;
+        padding: 0 6px;
+        background: rgba(30, 35, 45, 0.85);
+        border: 1px solid rgba(0, 212, 170, 0.25);
+        border-radius: 4px;
+        box-shadow: 
+          0 2px 0 rgba(0, 0, 0, 0.4),
+          inset 0 -1px 0 rgba(0, 0, 0, 0.3),
+          inset 0 1px 0 rgba(255, 255, 255, 0.06);
+        font-size: 11px;
+        font-weight: 600;
+        color: rgba(255, 255, 255, 0.5);
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+      }
+      /* Pause menu overlay */
+      #pause-overlay {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        background: rgba(0, 0, 0, 0.88);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.3s ease;
+        z-index: 100;
+      }
+      #pause-overlay.visible {
+        opacity: 1;
+        /* Keep pointer-events: none so clicks pass through to canvas */
+        /* Only specific children have pointer-events: auto */
+      }
+      #pause-menu {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 32px;
+        padding: 50px 80px;
+        background: rgba(8, 12, 18, 0.97);
+        border-radius: 12px;
+        pointer-events: none; /* Explicit - clicks pass through */
+        overflow: hidden;
+      }
+      /* Gradient border using pseudo-element */
+      #pause-menu::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: 12px;
+        padding: 2px;
+        background: linear-gradient(
+          135deg, 
+          #ff6b35 0%, 
+          #00d4aa 50%, 
+          #00b4d8 100%
+        );
+        -webkit-mask: 
+          linear-gradient(#fff 0 0) content-box, 
+          linear-gradient(#fff 0 0);
+        -webkit-mask-composite: xor;
+        mask-composite: exclude;
+        pointer-events: none;
+      }
+      /* Subtle outer glow */
+      #pause-menu::after {
+        content: '';
+        position: absolute;
+        inset: -15px;
+        border-radius: 24px;
+        background: 
+          radial-gradient(ellipse at top left, rgba(255, 107, 53, 0.08) 0%, transparent 50%),
+          radial-gradient(ellipse at bottom right, rgba(0, 212, 170, 0.08) 0%, transparent 50%);
+        pointer-events: none;
+        z-index: -1;
+        filter: blur(15px);
+      }
+      /* Inner corner accents */
+      .pause-menu-inner-glow {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        border-radius: 12px;
+        background:
+          radial-gradient(ellipse 40% 25% at 0% 0%, rgba(255, 107, 53, 0.06) 0%, transparent 70%),
+          radial-gradient(ellipse 40% 25% at 100% 100%, rgba(0, 212, 170, 0.06) 0%, transparent 70%);
+      }
+      #pause-menu h1 {
+        margin: 0;
+        font-size: 36px;
+        font-weight: 600;
+        color: #00d4aa;
+        text-shadow: 0 0 25px rgba(0, 212, 170, 0.4);
+        letter-spacing: 5px;
+        text-transform: uppercase;
+        position: relative;
+        z-index: 1;
+      }
+      .pause-menu-options {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 18px;
+        width: 100%;
+        position: relative;
+        z-index: 1;
+      }
+      .menu-button {
+        position: relative;
+        width: 100%;
+        padding: 14px 44px;
+        background: rgba(0, 212, 170, 0.06);
+        border: none;
+        border-radius: 6px;
+        color: #ffffff;
+        font-size: 18px;
+        font-weight: 500;
+        font-family: monospace;
+        cursor: pointer;
+        transition: all 0.15s ease;
+        text-transform: uppercase;
+        letter-spacing: 2px;
+        text-align: center;
+        box-sizing: border-box;
+        overflow: hidden;
+      }
+      .menu-button::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: 6px;
+        padding: 2px;
+        background: linear-gradient(135deg, rgba(255, 107, 53, 0.5) 0%, rgba(0, 212, 170, 0.5) 100%);
+        -webkit-mask: 
+          linear-gradient(#fff 0 0) content-box, 
+          linear-gradient(#fff 0 0);
+        -webkit-mask-composite: xor;
+        mask-composite: exclude;
+        pointer-events: none;
+        transition: all 0.15s ease;
+      }
+      .menu-button:hover {
+        background: rgba(0, 212, 170, 0.15);
+        box-shadow: 0 0 25px rgba(0, 212, 170, 0.15);
+      }
+      .menu-button:hover::before {
+        background: linear-gradient(135deg, #ff6b35 0%, #00d4aa 100%);
+      }
+      .menu-button:active {
+        transform: scale(0.98);
+      }
+      /* Click-through element - visually present but clicks pass to canvas */
+      .click-through {
+        pointer-events: none;
+        cursor: pointer;
+      }
+      /* Quality selector */
+      .quality-selector {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+        width: 100%;
+        pointer-events: auto; /* Allow interaction with quality buttons */
+        padding-top: 4px;
+      }
+      .quality-label {
+        color: rgba(255, 255, 255, 0.45);
+        font-size: 13px;
+        font-family: monospace;
+        text-transform: uppercase;
+        letter-spacing: 1.5px;
+      }
+      .quality-options {
+        display: flex;
+        gap: 8px;
+      }
+      .quality-btn {
+        position: relative;
+        padding: 10px 24px;
+        background: rgba(0, 212, 170, 0.04);
+        border: none;
+        border-radius: 4px;
+        color: rgba(255, 255, 255, 0.5);
+        font-size: 13px;
+        font-weight: 500;
+        font-family: monospace;
+        cursor: pointer;
+        transition: all 0.15s ease;
+        text-transform: uppercase;
+        letter-spacing: 1px;
+        overflow: hidden;
+      }
+      .quality-btn::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: 4px;
+        padding: 1.5px;
+        background: linear-gradient(135deg, rgba(255, 107, 53, 0.3) 0%, rgba(0, 212, 170, 0.3) 100%);
+        -webkit-mask: 
+          linear-gradient(#fff 0 0) content-box, 
+          linear-gradient(#fff 0 0);
+        -webkit-mask-composite: xor;
+        mask-composite: exclude;
+        pointer-events: none;
+        transition: all 0.15s ease;
+      }
+      .quality-btn:hover {
+        background: rgba(0, 212, 170, 0.1);
+        color: #ffffff;
+      }
+      .quality-btn:hover::before {
+        background: linear-gradient(135deg, rgba(255, 107, 53, 0.6) 0%, rgba(0, 212, 170, 0.6) 100%);
+      }
+      .quality-btn.active {
+        background: rgba(0, 212, 170, 0.12);
+        color: #00d4aa;
+        box-shadow: 0 0 15px rgba(0, 212, 170, 0.1);
+      }
+      .quality-btn.active::before {
+        background: linear-gradient(135deg, #ff6b35 0%, #00d4aa 100%);
+      }
+      /* Divider line */
+      .pause-divider {
+        width: 100%;
+        height: 1px;
+        background: linear-gradient(90deg, transparent 0%, rgba(255, 107, 53, 0.25) 30%, rgba(0, 212, 170, 0.25) 70%, transparent 100%);
+        margin: 2px 0;
+      }
+      /* Copyright */
+      #pause-copyright {
+        position: absolute;
+        bottom: 24px;
+        color: rgba(255, 255, 255, 0.2);
+        font-size: 11px;
+        font-family: monospace;
+        letter-spacing: 1px;
+      }
     </style>
   </head>
   <body>
     <div id="app"></div>
     <div id="slowdown-overlay"></div>
     <div id="death-fade-overlay"></div>
+    <!-- Pause hint -->
+    <div id="pause-hint" class="hidden">
+      <span class="key-cap">ESC</span>
+      <span>to pause</span>
+    </div>
+    <!-- Pause menu overlay -->
+    <div id="pause-overlay">
+      <div id="pause-menu">
+        <div class="pause-menu-inner-glow"></div>
+        <h1>Paused</h1>
+        <div class="pause-menu-options">
+          <div id="resume-btn" class="menu-button click-through">Resume</div>
+          <div class="pause-divider"></div>
+          <div class="quality-selector">
+            <span class="quality-label">Quality</span>
+            <div class="quality-options">
+              <button class="quality-btn" data-quality="low">Low</button>
+              <button class="quality-btn" data-quality="med">Med</button>
+              <button class="quality-btn active" data-quality="high">High</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="pause-copyright">© 2025 Jakob Kunz</div>
+    </div>
     <div id="signpost-message" class="message-box"></div>
     <div id="tutorial-text" class="message-box visible">Move with WASD</div>
     <div id="hud"></div>

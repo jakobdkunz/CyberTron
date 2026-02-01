@@ -11,6 +11,7 @@ export class Signpost {
   readonly position: THREE.Vector3;
   readonly triggerRadius: number;
   readonly triggerHeight: number;
+  readonly accentColor: number;
   
   mesh: THREE.Group;
   lineMaterials: LineMaterial[] = [];
@@ -31,10 +32,9 @@ export class Signpost {
     this.message = message;
     this.triggerRadius = options.triggerRadius ?? Signpost.DEFAULT_TRIGGER_RADIUS;
     this.triggerHeight = options.triggerHeight ?? Signpost.DEFAULT_TRIGGER_HEIGHT;
+    this.accentColor = options.accentColor ?? 0x00ffcc;
     
-    const accentColor = options.accentColor ?? 0x00ffcc;
-    
-    this.mesh = this.createMesh(accentColor);
+    this.mesh = this.createMesh(this.accentColor);
     this.mesh.position.copy(position);
   }
   
@@ -190,9 +190,9 @@ export class Signpost {
   }
   
   /**
-   * Check if player is within trigger volume (cylinder shape)
+   * Check if player is within trigger volume (cylinder shape) and facing the signpost
    */
-  isPlayerNear(playerPos: THREE.Vector3): boolean {
+  isPlayerNear(playerPos: THREE.Vector3, lookDirection?: THREE.Vector3): boolean {
     // Check horizontal distance (X/Z)
     const dx = playerPos.x - this.position.x;
     const dz = playerPos.z - this.position.z;
@@ -205,6 +205,29 @@ export class Signpost {
     const dy = playerPos.y - this.position.y;
     if (dy < -1 || dy > this.triggerHeight) {
       return false;
+    }
+    
+    // Check if player is facing the signpost (if look direction provided)
+    if (lookDirection) {
+      // Direction from player to signpost (horizontal only)
+      const dist = Math.sqrt(distSq);
+      if (dist > 0.01) {
+        const toSignpostX = -dx / dist;
+        const toSignpostZ = -dz / dist;
+        
+        // Dot product with look direction (horizontal components only)
+        const lookHorizLen = Math.sqrt(lookDirection.x * lookDirection.x + lookDirection.z * lookDirection.z);
+        if (lookHorizLen > 0.01) {
+          const lookNormX = lookDirection.x / lookHorizLen;
+          const lookNormZ = lookDirection.z / lookHorizLen;
+          
+          const dot = toSignpostX * lookNormX + toSignpostZ * lookNormZ;
+          // Must be facing within ~70 degrees of the signpost
+          if (dot < 0.35) {
+            return false;
+          }
+        }
+      }
     }
     
     return true;
