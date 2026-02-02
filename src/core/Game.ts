@@ -606,8 +606,81 @@ export class Game {
 
     if (isGrappling) {
       // GRAPPLING: Use pendulum physics
-      const anchorPoint = this.grappleSystem.getAnchorPoint();
-      const ropeLength = this.grappleSystem.getRopeLength();
+      const playerPos = this.player.position;
+      const playerSwingVelocity = this.player.getSwingVelocity();
+      const anchorPoint = this.grappleSystem.getAnchorPoint(playerPos);
+      // Use effective rope length - accounts for rope used in through-portal segments
+      const effectiveRopeLength = this.grappleSystem.getEffectiveRopeLength();
+      
+      // Get portal centering assist (helps player glide through portal center)
+      // Pass velocity for anticipatory correction when approaching at an angle
+      let centeringAssist = this.grappleSystem.getPortalCenteringAssist(playerPos, playerSwingVelocity);
+      
+      // If grapple goes through a portal but centeringAssist failed, create one with centering
+      const grapplePortal = this.grappleSystem.getFirstPortal();
+      if (grapplePortal && !centeringAssist) {
+        const portalCenter = grapplePortal.mesh.position;
+        const portalNormal = grapplePortal.getNormal();
+        const portalRadius = grapplePortal.radius;
+        
+        // Calculate lateral offset from portal center
+        const toPlayer = playerPos.clone().sub(portalCenter);
+        const distAlongNormal = toPlayer.dot(portalNormal);
+        const lateralOffset = toPlayer.clone().sub(portalNormal.clone().multiplyScalar(distAlongNormal));
+        const lateralDist = lateralOffset.length();
+        const distanceToPortal = Math.abs(distAlongNormal);
+        
+        // Calculate centering force
+        const centeringForce = new THREE.Vector3();
+        if (lateralDist > 0.01) {
+          const toCenter = lateralOffset.clone().normalize().negate();
+          const proximityFactor = Math.max(0, 1.0 - distanceToPortal / 5.0);
+          const edgeRatio = lateralDist / portalRadius;
+          const totalForce = proximityFactor * edgeRatio * 40.0;
+          centeringForce.copy(toCenter.clone().multiplyScalar(totalForce));
+        }
+        
+        // ANTICIPATORY CORRECTION (fallback version)
+        // If player's trajectory would hit the edge, push them away early
+        if (playerSwingVelocity.length() > 0.5 && distanceToPortal > 0.5) {
+          const velTowardPortal = playerSwingVelocity.dot(portalNormal.clone().negate());
+          if (velTowardPortal > 0.1) {
+            const timeToPortal = distanceToPortal / velTowardPortal;
+            if (timeToPortal < 2.0) {
+              const projectedPos = playerPos.clone().add(playerSwingVelocity.clone().multiplyScalar(timeToPortal));
+              const projectedToPortal = projectedPos.clone().sub(portalCenter);
+              const projectedLateral = projectedToPortal.clone().sub(
+                portalNormal.clone().multiplyScalar(projectedToPortal.dot(portalNormal))
+              );
+              const projectedLateralDist = projectedLateral.length();
+              const safeRadius = portalRadius * 0.6;
+              
+              if (projectedLateralDist > safeRadius) {
+                const overshoot = projectedLateralDist - safeRadius;
+                const overshootRatio = Math.min(1.0, overshoot / (portalRadius - safeRadius));
+                const correctionDir = projectedLateral.clone().normalize().negate();
+                const urgencyFactor = Math.max(0, 1.0 - timeToPortal / 1.5);
+                const extendedProximity = Math.max(0, 1.0 - distanceToPortal / 8.0);
+                const anticipatoryForce = overshootRatio * extendedProximity * (1.0 + urgencyFactor * 2.0) * 50.0;
+                centeringForce.add(correctionDir.multiplyScalar(anticipatoryForce));
+                
+                // Extra forward push
+                const anticipatoryForward = overshootRatio * extendedProximity * urgencyFactor * 25.0;
+                const forwardDir = portalNormal.clone().negate();
+                centeringForce.add(forwardDir.multiplyScalar(anticipatoryForward));
+              }
+            }
+          }
+        }
+        
+        centeringAssist = {
+          force: new THREE.Vector3(),
+          disableGravity: false,
+          centeringForce,
+          portalNormal,
+          distanceToPortal
+        };
+      }
       
       // Reel in the rope at a constant rate (also slowed), but stop when near target
       if (!this.grappleSystem.hasReachedTarget()) {
@@ -616,20 +689,17 @@ export class Game {
         }
       }
       
-      // Update swing physics (handles gravity, input, movement)
-      this.player.updateSwinging(dt, anchorPoint, ropeLength);
+      // Update swing physics (handles gravity, input, movement, and centering assist)
+      this.player.updateSwinging(dt, anchorPoint, effectiveRopeLength, centeringAssist);
       
       // Apply rope constraint if rope is taut
       if (anchorPoint) {
-        this.player.applyRopeConstraint(anchorPoint, ropeLength);
+        this.player.applyRopeConstraint(anchorPoint, effectiveRopeLength);
       }
     } else {
       // NORMAL: Use character controller physics
       this.player.update(dt, timeScale);
     }
-
-    // Update grapple visuals
-    this.grappleSystem.update(this.player.position, this.camera);
 
     // Check death plane (fade out / respawn)
     this.checkDeathPlane(dt);
@@ -656,8 +726,12 @@ export class Game {
       }
     }
 
-    // Check portal crossings
+    // Check portal crossings (after physics so crossing detection works correctly)
     this.checkPortalCrossings();
+
+    // Update grapple visuals AFTER portal crossings so line is correct after teleport
+    // Pass dt and timeScale for launch/retract animations to respect slowdown
+    this.grappleSystem.update(this.player.position, this.camera, dt, timeScale);
 
     // Check for double jump tutorial trigger in Level 2
     this.checkDoubleJumpTutorial();
@@ -675,9 +749,15 @@ export class Game {
       allPortals, 
       this.scene,
       this.player.currentLevelId,
-      // Before each portal render: show only the destination level
-      (destLevelId: number) => {
+      // Before each portal render: show only the destination level and set grapple visibility
+      (sourcePortal: Portal, destLevelId: number) => {
         this.levelManager.showOnlyLevel(destLevelId, false); // Don't touch portal visibility (handled by renderPortal)
+        // Show grapple segments that go through this portal
+        this.grappleSystem.setPortalRenderMode(sourcePortal);
+      },
+      // After all portal renders: restore grapple to main render mode
+      () => {
+        this.grappleSystem.setMainRenderMode();
       }
     );
     this.perfStats.portalRender = performance.now() - t0;
@@ -849,9 +929,9 @@ export class Game {
         // Teleport player with momentum
         this.player.teleportThroughPortal(position, quaternion, newVelocity);
 
-        // Update grapple if active
+        // Update grapple if active - pass new position and camera for immediate segment correction
         if (this.grappleSystem.isActive()) {
-          this.grappleSystem.onPlayerTeleport(portal);
+          this.grappleSystem.onPlayerTeleport(portal, this.player.position, this.camera);
         }
 
         // Update current level if portal leads to different level

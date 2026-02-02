@@ -61,6 +61,14 @@ export class Player {
   private hasDoubleJump = true;
   private wasSpaceDown = false;
 
+  // Portal centering mode - when true, rope constraint uses direct positioning
+  private isPortalCentering = false;
+  
+  /** Check if currently being magnetically guided through a portal */
+  get portalCentering(): boolean {
+    return this.isPortalCentering;
+  }
+
   currentLevelId = 0;
 
   constructor(
@@ -117,6 +125,13 @@ export class Player {
       this.verticalVelocity,
       this.horizontalVelocity.z
     );
+  }
+  
+  /**
+   * Get current swing velocity (used during grappling)
+   */
+  getSwingVelocity(): THREE.Vector3 {
+    return this.swingVelocity.clone();
   }
 
   /**
@@ -191,6 +206,43 @@ export class Player {
           z: bodyPos.z + corrected.z,
         }, true);
         this.updateCameraFromBody();
+        
+        // If the rope constraint was blocked by a surface (ceiling/wall), cancel velocity in that direction
+        // This prevents getting stuck pushing against surfaces
+        const correctedLen = Math.sqrt(corrected.x ** 2 + corrected.y ** 2 + corrected.z ** 2);
+        const requestedLen = correction.length();
+        
+        if (correctedLen < requestedLen * 0.9) {
+          // Movement was blocked - figure out which component was blocked
+          // and cancel swingVelocity in that direction
+          
+          // If vertical movement was significantly reduced, cancel vertical velocity
+          if (correction.y > 0.001 && corrected.y < correction.y * 0.5) {
+            // Trying to move up but was blocked (ceiling) - cancel upward velocity
+            if (this.swingVelocity.y > 0) {
+              this.swingVelocity.y = 0;
+            }
+          }
+          if (correction.y < -0.001 && corrected.y > correction.y * 0.5) {
+            // Trying to move down but was blocked (floor) - cancel downward velocity
+            if (this.swingVelocity.y < 0) {
+              this.swingVelocity.y = 0;
+            }
+          }
+          
+          // Handle horizontal blocking too
+          const horizCorrectionLen = Math.sqrt(correction.x ** 2 + correction.z ** 2);
+          const horizCorrectedLen = Math.sqrt(corrected.x ** 2 + corrected.z ** 2);
+          if (horizCorrectionLen > 0.001 && horizCorrectedLen < horizCorrectionLen * 0.5) {
+            // Horizontal movement was blocked - scale down horizontal swing velocity
+            const horizSwingSpeed = Math.sqrt(this.swingVelocity.x ** 2 + this.swingVelocity.z ** 2);
+            if (horizSwingSpeed > 0.1) {
+              const ratio = horizCorrectedLen / horizCorrectionLen;
+              this.swingVelocity.x *= ratio;
+              this.swingVelocity.z *= ratio;
+            }
+          }
+        }
       }
       
       // 2. VELOCITY CONSTRAINT: Remove outward radial component from swingVelocity
@@ -365,7 +417,7 @@ export class Player {
     const corrected = this.controller.computedMovement();
 
     // CRITICAL: Sync velocity to actual movement achieved
-    // This ensures hitting walls properly affects velocity
+    // This ensures hitting walls/ceilings properly affects velocity
     if (scaledDt > 0.0001) {
       // Calculate what velocity would produce this movement
       const achievedHorizSpeed = Math.sqrt(corrected.x ** 2 + corrected.z ** 2) / scaledDt;
@@ -376,6 +428,16 @@ export class Player {
         // Scale velocity to match what we actually achieved
         const ratio = achievedHorizSpeed / requestedHorizSpeed;
         this.horizontalVelocity.multiplyScalar(ratio);
+      }
+      
+      // Handle ceiling collision - if moving upward but achieved less vertical movement
+      if (this.verticalVelocity > SPEED_MIN) {
+        const requestedVerticalMove = this.verticalVelocity * scaledDt;
+        // If we achieved significantly less upward movement than requested, we hit a ceiling
+        if (corrected.y < requestedVerticalMove * 0.9) {
+          // Cancel upward velocity (hit ceiling)
+          this.verticalVelocity = 0;
+        }
       }
     }
 
@@ -401,8 +463,21 @@ export class Player {
    * Update while swinging on grapple - uses shape casting for collision
    * with pendulum physics applied via rope constraint
    * Note: ropeLength and anchorPoint are passed so we can check if rope is slack
+   * 
+   * @param centeringAssist Optional centering force and gravity disable for portal traversal
    */
-  updateSwinging(dt: number, anchorPoint: THREE.Vector3 | null, ropeLength: number): void {
+  updateSwinging(
+    dt: number, 
+    anchorPoint: THREE.Vector3 | null, 
+    ropeLength: number,
+    centeringAssist?: { 
+      force: THREE.Vector3; 
+      disableGravity: boolean;
+      centeringForce?: THREE.Vector3;
+      portalNormal?: THREE.Vector3;
+      distanceToPortal?: number;
+    } | null
+  ): void {
     // Store previous position for portal crossing detection
     this.prevPosition.copy(this.camera.position);
     
@@ -425,8 +500,64 @@ export class Player {
     inputMove.normalize();
     inputMove.applyEuler(new THREE.Euler(0, this.input.rotation.x, 0));
     
-    // Check if rope is slack (player is within rope length)
     const currentPos = this.camera.position;
+    const bodyPos = this.body.translation();
+    
+    // Portal centering: apply magnetic centering force but keep normal physics
+    // This feels like rope physics with magnets on the portal edge pushing toward center
+    const hasCenteringForce = centeringAssist && 'centeringForce' in centeringAssist;
+    let liftingTowardPortal = false;
+    
+    if (hasCenteringForce) {
+      this.isPortalCentering = true;
+      
+      // Get distance to portal plane - magnetic effects are stronger when close
+      const distToPortal = (centeringAssist as { distanceToPortal: number }).distanceToPortal;
+      const nearPortalThreshold = 6.0; // Magnetic effect starts from further away
+      const proximityFactor = Math.max(0, 1.0 - distToPortal / nearPortalThreshold);
+      
+      // Apply the centering force (pushes toward portal center when near edges)
+      const centerForce = (centeringAssist as { centeringForce: THREE.Vector3 }).centeringForce;
+      this.swingVelocity.add(centerForce.clone().multiplyScalar(dt));
+      
+      // When grappling through a portal, help lift the player to clear the portal edge
+      if (anchorPoint) {
+        const toAnchor = anchorPoint.clone().sub(currentPos);
+        const distToAnchor = toAnchor.length();
+        const upwardComponent = toAnchor.y;
+        
+        // Get portal normal to understand portal orientation
+        const portalNormal = (centeringAssist as { portalNormal?: THREE.Vector3 }).portalNormal;
+        const isVerticalPortal = portalNormal && Math.abs(portalNormal.y) < 0.5; // Wall portal
+        
+        // Apply lift if:
+        // 1. Anchor is above us (upwardComponent > 0.1), OR
+        // 2. It's a vertical (wall) portal and we might need to clear the bottom edge
+        const needsLift = upwardComponent > 0.1 || (isVerticalPortal && upwardComponent > -0.5);
+        
+        if (needsLift) {
+          liftingTowardPortal = true;
+          
+          // Cancel any downward velocity - the rope catches you and starts pulling up
+          if (this.swingVelocity.y < 0) {
+            this.swingVelocity.y = 0;
+          }
+          
+          // Lift strength: helps clear portal edge
+          // For vertical portals, always provide some lift to clear bottom of portal frame
+          const upwardRatio = Math.max(0, Math.min(1.0, upwardComponent / Math.max(distToAnchor, 0.1)));
+          const baseLift = isVerticalPortal ? 25.0 : 28.0 * Math.max(0.3, upwardRatio);
+          const angleLift = 15.0 * upwardRatio;
+          const magneticLift = 25.0 * proximityFactor;
+          
+          this.swingVelocity.y += (baseLift + angleLift + magneticLift) * dt;
+        }
+      }
+    } else {
+      this.isPortalCentering = false;
+    }
+    
+    // Standard pendulum physics
     const distanceToAnchor = anchorPoint ? currentPos.distanceTo(anchorPoint) : 0;
     const ropeIsSlack = !anchorPoint || distanceToAnchor < ropeLength * 0.98;
     
@@ -434,7 +565,6 @@ export class Player {
     this.swingVelocity.y -= GRAVITY * dt;
     
     // Input influence - allows player to pump the swing and control direction
-    // Slightly less control when taut (constrained to arc) but still responsive
     const inputInfluence = ropeIsSlack ? 15.0 : 12.0;
     this.swingVelocity.x += inputMove.x * inputInfluence * dt;
     this.swingVelocity.z += inputMove.z * inputInfluence * dt;
@@ -442,69 +572,82 @@ export class Player {
     // Compute proposed movement from swing velocity
     const proposedMove = this.swingVelocity.clone().multiplyScalar(dt);
     
-    // Use shape casting for collision detection (no walking-specific behaviors)
-    const bodyPos = this.body.translation();
+    // Use shape casting for collision detection
     const collider = this.body.collider(0);
     const shape = collider.shape;
     const shapeRot = collider.rotation();
     
     let actualMove = new THREE.Vector3();
     
-    // Collision detection and response with sliding
-    const maxIterations = 3; // Handle corner cases with multiple surfaces
-    let remainingMove = proposedMove.clone();
-    actualMove.set(0, 0, 0);
-    
-    for (let i = 0; i < maxIterations && remainingMove.length() > 0.0001; i++) {
-      const shapeVel = { x: remainingMove.x, y: remainingMove.y, z: remainingMove.z };
-      const currentPos = {
-        x: bodyPos.x + actualMove.x,
-        y: bodyPos.y + actualMove.y,
-        z: bodyPos.z + actualMove.z
-      };
+    // When lifting toward portal, handle vertical and horizontal separately
+    // This allows lifting off ground while still checking wall collisions
+    if (liftingTowardPortal && proposedMove.y > 0) {
+      // Vertical: apply directly (ignore ground collision to allow lift-off)
+      actualMove.y = proposedMove.y;
       
-      // Cast the player's shape along the remaining movement direction
-      const hit = this.world.castShape(
-        currentPos,
-        shapeRot,
-        shapeVel,
-        shape,
-        0.0,   // targetDistance: hit when shapes touch
-        1.0,   // maxToi: cast exactly the length of our velocity
-        false, // Don't stop at penetration - may already be touching surfaces
-        undefined, // filterFlags
-        undefined, // filterGroups  
-        collider,  // filterExcludeCollider: exclude self
-        undefined  // filterExcludeRigidBody
-      );
-      
-      if (hit && hit.time_of_impact < 0.999) {
-        // Hit something - move up to just before collision
-        const safeT = Math.max(0, hit.time_of_impact - 0.01);
-        const moveBeforeHit = remainingMove.clone().multiplyScalar(safeT);
-        actualMove.add(moveBeforeHit);
+      // Horizontal: still check for wall collisions
+      const horizMove = new THREE.Vector3(proposedMove.x, 0, proposedMove.z);
+      if (horizMove.length() > 0.001) {
+        const hit = this.world.castShape(
+          bodyPos,
+          shapeRot,
+          { x: horizMove.x, y: 0, z: horizMove.z },
+          shape,
+          0.0, 1.0, false,
+          undefined, undefined, collider, undefined
+        );
         
-        // Get collision normal (normal2 points from obstacle toward player)
-        // We want the surface normal pointing away from obstacle, so use normal2
-        const normal = new THREE.Vector3(hit.normal2.x, hit.normal2.y, hit.normal2.z).normalize();
-        
-        // Remove velocity component going into the surface
-        // velAlongNormal > 0 means velocity points same direction as normal (away from surface) - OK
-        // velAlongNormal < 0 means velocity points into the surface - need to remove
-        const velAlongNormal = this.swingVelocity.dot(normal);
-        if (velAlongNormal < 0) {
-          // Remove the component going into the surface
-          this.swingVelocity.sub(normal.clone().multiplyScalar(velAlongNormal));
+        if (hit && hit.time_of_impact < 0.95) {
+          const safeT = Math.max(0, hit.time_of_impact - 0.02);
+          actualMove.x = horizMove.x * safeT;
+          actualMove.z = horizMove.z * safeT;
+        } else {
+          actualMove.x = horizMove.x;
+          actualMove.z = horizMove.z;
         }
+      }
+    } else {
+      // Normal collision detection with sliding
+      const maxIterations = 3;
+      let remainingMove = proposedMove.clone();
+      actualMove.set(0, 0, 0);
+      
+      for (let i = 0; i < maxIterations && remainingMove.length() > 0.0001; i++) {
+        const shapeVel = { x: remainingMove.x, y: remainingMove.y, z: remainingMove.z };
+        const castPos = {
+          x: bodyPos.x + actualMove.x,
+          y: bodyPos.y + actualMove.y,
+          z: bodyPos.z + actualMove.z
+        };
         
-        // Calculate remaining movement after removing the component into the surface
-        const moveAfterHit = remainingMove.clone().multiplyScalar(1.0 - safeT);
-        const moveAlongNormal = normal.clone().multiplyScalar(moveAfterHit.dot(normal));
-        remainingMove = moveAfterHit.sub(moveAlongNormal); // Slide along surface
-      } else {
-        // No collision - use all remaining movement
-        actualMove.add(remainingMove);
-        break;
+        const hit = this.world.castShape(
+          castPos,
+          shapeRot,
+          shapeVel,
+          shape,
+          0.0, 1.0, false,
+          undefined, undefined, collider, undefined
+        );
+        
+        if (hit && hit.time_of_impact < 0.999) {
+          const safeT = Math.max(0, hit.time_of_impact - 0.01);
+          const moveBeforeHit = remainingMove.clone().multiplyScalar(safeT);
+          actualMove.add(moveBeforeHit);
+          
+          const normal = new THREE.Vector3(hit.normal2.x, hit.normal2.y, hit.normal2.z).normalize();
+          
+          const velAlongNormal = this.swingVelocity.dot(normal);
+          if (velAlongNormal < 0) {
+            this.swingVelocity.sub(normal.clone().multiplyScalar(velAlongNormal));
+          }
+          
+          const moveAfterHit = remainingMove.clone().multiplyScalar(1.0 - safeT);
+          const moveAlongNormal = normal.clone().multiplyScalar(moveAfterHit.dot(normal));
+          remainingMove = moveAfterHit.sub(moveAlongNormal);
+        } else {
+          actualMove.add(remainingMove);
+          break;
+        }
       }
     }
     
@@ -541,6 +684,7 @@ export class Player {
     this.horizontalVelocity.set(this.swingVelocity.x, 0, this.swingVelocity.z);
     this.verticalVelocity = this.swingVelocity.y;
     this.swingVelocity.set(0, 0, 0);
+    this.isPortalCentering = false;
   }
 
   private updateCameraFromBody(): void {

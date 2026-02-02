@@ -269,15 +269,15 @@ export class PortalRenderer {
    * @param portals All portals to consider
    * @param scene The scene to render
    * @param currentLevelId The player's current level (for filtering visible portal count)
-   * @param onBeforePortalRender Optional callback before each portal render (for level culling)
-   *        Called with destination level ID so caller can show only that level
+   * @param onBeforePortalRender Optional callback before each portal render (for level culling and grapple visibility)
+   *        Called with source portal and destination level ID so caller can show only that level
    * @param onAfterAllPortals Optional callback after all portal renders complete
    */
   renderAll(
     portals: Portal[], 
     scene: THREE.Scene,
     currentLevelId: number,
-    onBeforePortalRender?: (destLevelId: number) => void,
+    onBeforePortalRender?: (sourcePortal: Portal, destLevelId: number) => void,
     onAfterAllPortals?: () => void
   ): void {
     // Determine which portals are visible to main camera
@@ -326,7 +326,7 @@ export class PortalRenderer {
     // Shows nested portal textures (from pass 1) and particles
     for (const portal of visiblePortals) {
       if (onBeforePortalRender && portal.destination) {
-        onBeforePortalRender(portal.destination.levelId);
+        onBeforePortalRender(portal, portal.destination.levelId);
       }
       
       this.renderPortal(portal, scene, resolution, portals, 0);

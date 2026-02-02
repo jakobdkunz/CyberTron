@@ -189,6 +189,9 @@ export class Level3 extends LevelChunk {
     // === LIGHTING ===
     this.createLighting(scene, levelLength);
 
+    // === BROKEN RED CUBES (floor debris) ===
+    this.createBrokenFloorDebris(scene, world, pitDepth);
+
     // === DEATH PLANE ===
     this.createDeathPlane(scene, levelWidth, levelLength, pitDepth);
   }
@@ -633,7 +636,7 @@ export class Level3 extends LevelChunk {
   ): void {
     const ceilingGeo = new THREE.PlaneGeometry(width, length);
     const ceilingMat = new THREE.MeshStandardMaterial({
-      color: this.colors.darkNeutral,
+      color: this.colors.darkGreen, // Match wall color
       metalness: 0.1,
       roughness: 0.9,
       side: THREE.DoubleSide,
@@ -686,6 +689,383 @@ export class Level3 extends LevelChunk {
     pitLight2.position.set(this.origin.x, this.origin.y - 20, this.origin.z - 40);
     scene.add(pitLight2);
     this.objects.push(pitLight2);
+  }
+
+  /**
+   * Create a sharp shard geometry - elongated tetrahedron with jagged edges
+   */
+  private createShardGeometry(size: number, sharpness: number = 1.5): THREE.BufferGeometry {
+    // Create an irregular sharp shard shape
+    const h = size * sharpness; // Height (sharp point)
+    const w = size * 0.4;       // Width at base
+    const d = size * 0.3;       // Depth at base
+    
+    // Vertices for a sharp, irregular shard
+    const vertices = new Float32Array([
+      // Sharp tip at top
+      0, h, 0,
+      // Irregular base vertices
+      -w, 0, -d * 0.7,
+      w * 0.8, 0, -d,
+      w * 0.6, 0, d * 0.9,
+      -w * 0.7, 0, d * 0.6,
+    ]);
+    
+    // Faces (triangles)
+    const indices = [
+      // Faces from tip to base
+      0, 1, 2,  // Front-right face
+      0, 2, 3,  // Right face
+      0, 3, 4,  // Back face
+      0, 4, 1,  // Left face
+      // Base (two triangles)
+      1, 4, 3,
+      1, 3, 2,
+    ];
+    
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+    
+    return geometry;
+  }
+
+  /**
+   * Create a wedge/spike geometry - flat on one side, sharp point
+   */
+  private createSpikeGeometry(size: number): THREE.BufferGeometry {
+    const h = size * 2.0;   // Height to sharp point
+    const w = size * 0.5;   // Width
+    const d = size * 0.4;   // Depth
+    
+    const vertices = new Float32Array([
+      // Sharp tip
+      0, h, 0,
+      // Base - irregular quadrilateral
+      -w, 0, -d,
+      w, 0, -d * 0.6,
+      w * 0.7, 0, d,
+      -w * 0.8, 0, d * 0.8,
+      // Secondary point (smaller)
+      w * 0.3, h * 0.4, d * 0.3,
+    ]);
+    
+    const indices = [
+      // Main spike faces
+      0, 1, 2,
+      0, 2, 5,
+      0, 5, 3,
+      0, 3, 4,
+      0, 4, 1,
+      // Connect secondary point
+      5, 2, 3,
+      // Base
+      1, 4, 3,
+      1, 3, 2,
+    ];
+    
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+    
+    return geometry;
+  }
+
+  /**
+   * Create a jagged fragment geometry - broken chunk with multiple sharp points
+   */
+  private createFragmentGeometry(size: number): THREE.BufferGeometry {
+    const s = size;
+    
+    // Irregular fragment with multiple sharp protrusions
+    const vertices = new Float32Array([
+      // Main body vertices
+      0, s * 0.8, 0,           // 0: Top point
+      -s * 0.5, 0, -s * 0.4,   // 1: Base corner
+      s * 0.6, 0, -s * 0.3,    // 2: Base corner
+      s * 0.4, 0, s * 0.5,     // 3: Base corner
+      -s * 0.4, 0, s * 0.3,    // 4: Base corner
+      // Sharp protrusions
+      s * 0.3, s * 1.2, -s * 0.2,  // 5: Sharp spike
+      -s * 0.4, s * 0.6, s * 0.2,  // 6: Secondary point
+      s * 0.5, s * 0.3, s * 0.4,   // 7: Side spike
+    ]);
+    
+    const indices = [
+      // Main body
+      0, 1, 2,
+      0, 2, 3,
+      0, 3, 4,
+      0, 4, 1,
+      // Sharp spike connections
+      5, 0, 2,
+      5, 2, 7,
+      5, 7, 0,
+      // Secondary point
+      6, 0, 4,
+      6, 4, 3,
+      6, 3, 7,
+      6, 7, 0,
+      // Side spike
+      7, 2, 3,
+      // Base
+      1, 4, 3,
+      1, 3, 2,
+    ];
+    
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+    
+    return geometry;
+  }
+
+  /**
+   * Create a shattered shard with tron-style edges
+   */
+  private createShatteredShard(
+    position: THREE.Vector3,
+    size: number,
+    edgeColor: number,
+    baseColor: number,
+    geometryType: 'shard' | 'spike' | 'fragment'
+  ): { mesh: THREE.Group; lineMaterials: LineMaterial[] } {
+    const group = new THREE.Group();
+    group.position.copy(position);
+    group.userData.noGrapple = true; // Debris is not grappleable
+    
+    // Create geometry based on type
+    let geometry: THREE.BufferGeometry;
+    switch (geometryType) {
+      case 'spike':
+        geometry = this.createSpikeGeometry(size);
+        break;
+      case 'fragment':
+        geometry = this.createFragmentGeometry(size);
+        break;
+      case 'shard':
+      default:
+        geometry = this.createShardGeometry(size, 1.2 + Math.random() * 0.6);
+        break;
+    }
+    
+    // Base mesh
+    const material = new THREE.MeshStandardMaterial({
+      color: baseColor,
+      metalness: 0.2,
+      roughness: 0.7,
+      flatShading: true,
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    group.add(mesh);
+    
+    // Edge lines for tron style
+    const edges = new THREE.EdgesGeometry(geometry, 15);
+    const edgePositions = edges.attributes.position.array as Float32Array;
+    
+    const lineGeo = new LineSegmentsGeometry();
+    lineGeo.setPositions(edgePositions);
+    
+    const edgeMat = new PerspectiveLineMaterial({
+      color: edgeColor,
+      worldLinewidth: 0.025,
+      minPixelWidth: 1.0,
+      linewidth: 2,
+      transparent: true,
+      opacity: 1.0,
+      resolution: new THREE.Vector2(window.innerWidth, window.innerHeight),
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    
+    const edgeLines = new LineSegments2(lineGeo, edgeMat);
+    edgeLines.computeLineDistances();
+    group.add(edgeLines);
+    
+    return { mesh: group, lineMaterials: [edgeMat] };
+  }
+
+  /**
+   * Create dense field of shattered red debris on the pit floor
+   * Sharp, jagged pieces with tron-style glowing edges
+   */
+  private createBrokenFloorDebris(
+    scene: THREE.Scene,
+    _world: RAPIER.World,
+    pitDepth: number
+  ): void {
+    const floorY = -pitDepth + 0.3;
+    
+    // Red color palette
+    const redColors = [
+      { edge: 0xff2222, base: 0x1a0505 },  // Primary red
+      { edge: 0xff4444, base: 0x1f0808 },  // Bright red
+      { edge: 0xcc1111, base: 0x150404 },  // Deep red
+      { edge: 0xff3333, base: 0x180606 },  // Medium red
+      { edge: 0xee2020, base: 0x120303 },  // Dark red
+    ];
+    
+    // Seeded random for consistent placement
+    const seededRandom = (seed: number) => {
+      const x = Math.sin(seed * 12.9898) * 43758.5453;
+      return x - Math.floor(x);
+    };
+    
+    // Generate dense debris field
+    const levelWidth = 50;  // Slightly inside walls
+    const levelLength = 180; // Full pit length
+    let seed = 42;
+    
+    // Large shattered chunks - about 40
+    for (let i = 0; i < 40; i++) {
+      const x = (seededRandom(seed++) - 0.5) * levelWidth;
+      const z = (seededRandom(seed++) - 0.5) * levelLength;
+      const size = 1.5 + seededRandom(seed++) * 2.0;
+      const colorIdx = Math.floor(seededRandom(seed++) * redColors.length);
+      const color = redColors[colorIdx];
+      const geoType = ['shard', 'spike', 'fragment'][Math.floor(seededRandom(seed++) * 3)] as 'shard' | 'spike' | 'fragment';
+      
+      const shard = this.createShatteredShard(
+        new THREE.Vector3(x, floorY + size * 0.3, z).add(this.origin),
+        size,
+        color.edge,
+        color.base,
+        geoType
+      );
+      
+      shard.mesh.rotation.x = (seededRandom(seed++) - 0.5) * 1.0;
+      shard.mesh.rotation.y = seededRandom(seed++) * Math.PI * 2;
+      shard.mesh.rotation.z = (seededRandom(seed++) - 0.5) * 0.8;
+      
+      scene.add(shard.mesh);
+      this.objects.push(shard.mesh);
+      this.lineMaterials.push(...shard.lineMaterials);
+    }
+    
+    // Medium shards - about 80
+    for (let i = 0; i < 80; i++) {
+      const x = (seededRandom(seed++) - 0.5) * levelWidth;
+      const z = (seededRandom(seed++) - 0.5) * levelLength;
+      const size = 0.8 + seededRandom(seed++) * 1.0;
+      const colorIdx = Math.floor(seededRandom(seed++) * redColors.length);
+      const color = redColors[colorIdx];
+      const geoType = ['shard', 'spike', 'fragment'][Math.floor(seededRandom(seed++) * 3)] as 'shard' | 'spike' | 'fragment';
+      
+      const shard = this.createShatteredShard(
+        new THREE.Vector3(x, floorY + size * 0.2, z).add(this.origin),
+        size,
+        color.edge,
+        color.base,
+        geoType
+      );
+      
+      shard.mesh.rotation.x = (seededRandom(seed++) - 0.5) * 1.2;
+      shard.mesh.rotation.y = seededRandom(seed++) * Math.PI * 2;
+      shard.mesh.rotation.z = (seededRandom(seed++) - 0.5) * 1.0;
+      
+      scene.add(shard.mesh);
+      this.objects.push(shard.mesh);
+      this.lineMaterials.push(...shard.lineMaterials);
+    }
+    
+    // Small sharp fragments - about 120
+    for (let i = 0; i < 120; i++) {
+      const x = (seededRandom(seed++) - 0.5) * levelWidth;
+      const z = (seededRandom(seed++) - 0.5) * levelLength;
+      const size = 0.3 + seededRandom(seed++) * 0.5;
+      const colorIdx = Math.floor(seededRandom(seed++) * redColors.length);
+      const color = redColors[colorIdx];
+      const geoType = ['shard', 'spike'][Math.floor(seededRandom(seed++) * 2)] as 'shard' | 'spike';
+      
+      const shard = this.createShatteredShard(
+        new THREE.Vector3(x, floorY + size * 0.15, z).add(this.origin),
+        size,
+        color.edge,
+        color.base,
+        geoType
+      );
+      
+      shard.mesh.rotation.x = (seededRandom(seed++) - 0.5) * 1.5;
+      shard.mesh.rotation.y = seededRandom(seed++) * Math.PI * 2;
+      shard.mesh.rotation.z = (seededRandom(seed++) - 0.5) * 1.2;
+      
+      scene.add(shard.mesh);
+      this.objects.push(shard.mesh);
+      this.lineMaterials.push(...shard.lineMaterials);
+    }
+    
+    // Tiny needle-like spikes - about 150
+    for (let i = 0; i < 150; i++) {
+      const x = (seededRandom(seed++) - 0.5) * levelWidth;
+      const z = (seededRandom(seed++) - 0.5) * levelLength;
+      const size = 0.15 + seededRandom(seed++) * 0.25;
+      const colorIdx = Math.floor(seededRandom(seed++) * redColors.length);
+      const color = redColors[colorIdx];
+      
+      const shard = this.createShatteredShard(
+        new THREE.Vector3(x, floorY + size * 0.1, z).add(this.origin),
+        size,
+        color.edge,
+        color.base,
+        'spike'
+      );
+      
+      shard.mesh.rotation.x = (seededRandom(seed++) - 0.5) * 0.6;
+      shard.mesh.rotation.y = seededRandom(seed++) * Math.PI * 2;
+      shard.mesh.rotation.z = (seededRandom(seed++) - 0.5) * 0.6;
+      
+      scene.add(shard.mesh);
+      this.objects.push(shard.mesh);
+      this.lineMaterials.push(...shard.lineMaterials);
+    }
+    
+    // Add some larger "impact" clusters - denser debris in specific spots
+    const impactPoints = [
+      { x: -8, z: 40 },
+      { x: 12, z: 10 },
+      { x: -5, z: -20 },
+      { x: 15, z: -50 },
+      { x: -10, z: -70 },
+      { x: 5, z: 60 },
+      { x: -15, z: -10 },
+      { x: 8, z: -40 },
+    ];
+    
+    for (const impact of impactPoints) {
+      // Create a cluster of debris around each impact point
+      for (let i = 0; i < 25; i++) {
+        const angle = seededRandom(seed++) * Math.PI * 2;
+        const dist = seededRandom(seed++) * 6;
+        const x = impact.x + Math.cos(angle) * dist;
+        const z = impact.z + Math.sin(angle) * dist;
+        const size = 0.2 + seededRandom(seed++) * 0.8;
+        const colorIdx = Math.floor(seededRandom(seed++) * redColors.length);
+        const color = redColors[colorIdx];
+        const geoType = ['shard', 'spike', 'fragment'][Math.floor(seededRandom(seed++) * 3)] as 'shard' | 'spike' | 'fragment';
+        
+        const shard = this.createShatteredShard(
+          new THREE.Vector3(x, floorY + size * 0.2, z).add(this.origin),
+          size,
+          color.edge,
+          color.base,
+          geoType
+        );
+        
+        // Tilt away from center of impact
+        const tiltAngle = Math.atan2(z - impact.z, x - impact.x);
+        shard.mesh.rotation.x = (seededRandom(seed++) - 0.3) * 0.8;
+        shard.mesh.rotation.y = tiltAngle + (seededRandom(seed++) - 0.5) * 1.0;
+        shard.mesh.rotation.z = (seededRandom(seed++) - 0.5) * 0.6;
+        
+        scene.add(shard.mesh);
+        this.objects.push(shard.mesh);
+        this.lineMaterials.push(...shard.lineMaterials);
+      }
+    }
   }
 
   private createDeathPlane(
