@@ -81,28 +81,71 @@ export class Game {
     portalRender: 0,
     mainRender: 0,
     particles: 0,
+    postProcess: 0,
     total: 0,
+    gpuTime: -1, // -1 means not available
+  };
+  
+  // Detailed render target stats for debugging
+  private renderTargetStats = {
+    width: 0,
+    height: 0,
+    megapixels: 0,
+    bytesPerPixel: 8, // HalfFloat = 8, UnsignedByte = 4
+    memoryMB: 0,
   };
   private showPerfStats = false;
 
-  // Anti-aliasing toggle
+  // GPU timing (EXT_disjoint_timer_query_webgl2)
+  private gpuTimerExt: any = null;
+  private gpuQuery: WebGLQuery | null = null;
+  private gpuQueryPending = false;
+  private gpuTimingAvailable = false;
+
+  // Debug toggles for isolating performance issues
+  private debugToggles = {
+    postProcessing: false,  // Full post-process pipeline (render-to-texture + dither) - OFF by default for performance
+    particles: true,       // Portal particle systems
+    portalRenders: true,   // Portal view rendering
+    halfFloat: true,       // HalfFloat render target (vs RGBA8)
+    fxaa: true,            // FXAA anti-aliasing
+    dither: true,          // Dithering pass
+    debris: true,          // Level 3 floor debris (590+ objects!)
+    portalResUpdate: true, // Update LineMaterial resolutions during portal renders
+    level3InPortal: true,  // Render Level 3 content when looking through portals
+    level2InPortal: true,  // Render Level 2 content when looking through portals
+    ditherPass: true,      // Render the dither pass (when false, skips it to isolate scene-to-texture cost)
+    rawPassthrough: false, // Raw texture copy with no shader processing (isolates texture read cost)
+    nearestFilter: false,  // Use Nearest filtering instead of Linear (1 texel vs 4 per sample)
+    portalGamma: true,     // Apply gamma correction in portal shader (debug: try false if portals look too bright)
+  };
+
+  // Anti-aliasing toggle (legacy, now use debugToggles.fxaa)
   private aaEnabled = true;
 
   // Resolution scaling options (for debug R key)
+  // More granular options to find the threshold
   private readonly RESOLUTION_OPTIONS = [
     { label: '0.5x', scale: 0.5 },
     { label: '0.75x', scale: 0.75 },
     { label: '1x', scale: 1.0 },
+    { label: '1.25x', scale: 1.25 },
     { label: '1.5x', scale: 1.5 },
+    { label: '1.75x', scale: 1.75 },
     { label: '2x', scale: 2.0 },
     { label: 'Native', scale: -1 }, // -1 means use devicePixelRatio
   ];
-  private resolutionIndex = 4; // Default to 2x (will be set by quality)
+  private resolutionIndex = 6; // Default to 2x (will be set by quality)
+
+  // Portal resolution options (for debug 5 key). -1 = native screen resolution.
+  private readonly PORTAL_RES_OPTIONS = [256, 512, 1024, 2048, 4096, -1];
+  private portalResIndex = 3; // Default to 2048
+  private portalResManualOverride = false; // True when user manually cycles
 
   // Quality presets
   private readonly QUALITY_PRESETS = {
-    low: { resolutionScale: 1.0, maxPortalRes: 1024 },
-    med: { resolutionScale: 1.5, maxPortalRes: 2048 },
+    low: { resolutionScale: 1.0, maxPortalRes: 512 },
+    med: { resolutionScale: 1.5, maxPortalRes: 1024 },
     high: { resolutionScale: -1, maxPortalRes: 2048 }, // -1 = native (devicePixelRatio)
   };
   private currentQuality: 'low' | 'med' | 'high' = 'high';
@@ -161,7 +204,6 @@ export class Game {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.setPixelRatio(1);
-    this.renderer.shadowMap.enabled = true;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     // Disable auto-reset so we can accumulate stats across all render calls per frame
     this.renderer.info.autoReset = false;
@@ -188,9 +230,6 @@ export class Game {
     this.input = new InputManager();
     this.input.setup(this.renderer.domElement);
 
-    // Setup global lights
-    this.setupLights();
-
     // Create player - spawn in hallway facing the Level 2 portal
     // Level 1's origin is at (1 * LEVEL_SPACING, 0, 0)
     // Body Y = PLAYER_HEIGHT / 2 puts feet on floor (Y = 0), camera at PLAYER_HEIGHT
@@ -214,10 +253,18 @@ export class Game {
     // Connect portal renderer to level manager for line material resolution updates
     // This ensures PerspectiveLineMaterial works correctly when rendering portal views
     this.portalRenderer.setResolutionUpdateCallback((w, h) => this.levelManager.onResize(w, h));
+    // Also set minPixelWidthScale callback to ensure consistent line thickness
+    this.portalRenderer.setMinPixelWidthScaleCallback((scale) => this.levelManager.setMinPixelWidthScale(scale));
+
+    // Sync portal gamma mode with initial post-processing state
+    this.updatePortalGammaMode();
 
     // Setup pause menu event listeners (after portalRenderer and levelManager are created)
     // This calls applyQuality which needs both to be initialized
     this.setupPauseMenu();
+
+    // Initialize GPU timing extension (if available)
+    this.initGPUTiming();
 
     // Handle window resize
     window.addEventListener('resize', () => this.onResize());
@@ -229,12 +276,6 @@ export class Game {
 
     this.running = true;
     this.animate();
-  }
-
-  private setupLights(): void {
-    // Global ambient light only - each level controls its own directional/point lights
-    const ambient = new THREE.AmbientLight(0xffffff, 0.5);
-    this.scene.add(ambient);
   }
 
   /**
@@ -265,6 +306,8 @@ export class Game {
         tDiffuse: { value: this.mainRenderTarget.texture },
         resolution: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) },
         aaEnabled: { value: this.aaEnabled },
+        ditherEnabled: { value: true },
+        rawPassthrough: { value: false },
       },
     });
 
@@ -273,6 +316,32 @@ export class Game {
       this.ditherMaterial
     );
     this.ditherScene.add(quad);
+  }
+
+  /**
+   * Recreate render target with current settings (for toggling HalfFloat)
+   */
+  private recreateRenderTarget(): void {
+    const pixelRatio = this.getCurrentPixelRatio();
+    const width = Math.floor(window.innerWidth * pixelRatio);
+    const height = Math.floor(window.innerHeight * pixelRatio);
+    
+    // Dispose old render target
+    this.mainRenderTarget.dispose();
+    
+    // Create new render target with selected type
+    this.mainRenderTarget = new THREE.WebGLRenderTarget(width, height, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      type: this.debugToggles.halfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
+    });
+    
+    // Update material reference
+    this.ditherMaterial.uniforms.tDiffuse.value = this.mainRenderTarget.texture;
+    
+    // Update stats
+    this.renderTargetStats.bytesPerPixel = this.debugToggles.halfFloat ? 8 : 4;
+    this.renderTargetStats.memoryMB = (width * height * this.renderTargetStats.bytesPerPixel) / (1024 * 1024);
   }
 
   private onResize(): void {
@@ -314,6 +383,13 @@ export class Game {
     this.mainRenderTarget.setSize(renderWidth, renderHeight);
     this.ditherMaterial.uniforms.resolution.value.set(renderWidth, renderHeight);
     
+    // Update render target stats for debugging
+    this.renderTargetStats.width = renderWidth;
+    this.renderTargetStats.height = renderHeight;
+    this.renderTargetStats.megapixels = (renderWidth * renderHeight) / 1_000_000;
+    this.renderTargetStats.bytesPerPixel = this.debugToggles.halfFloat ? 8 : 4;
+    this.renderTargetStats.memoryMB = (renderWidth * renderHeight * this.renderTargetStats.bytesPerPixel) / (1024 * 1024);
+    
     // Update LineMaterial resolution for all loaded levels
     // LineMaterial requires screen resolution for proper line width calculation
     this.levelManager.onResize(renderWidth, renderHeight);
@@ -350,8 +426,15 @@ export class Game {
     // Apply resolution scale
     this.applyResolutionScale();
     
-    // Apply max portal resolution
-    this.portalRenderer.setMaxResolution(preset.maxPortalRes);
+    // Apply max portal resolution (unless manually overridden)
+    if (!this.portalResManualOverride) {
+      // Find the index matching the preset's max portal res
+      const presetResIndex = this.PORTAL_RES_OPTIONS.indexOf(preset.maxPortalRes);
+      if (presetResIndex !== -1) {
+        this.portalResIndex = presetResIndex;
+      }
+      this.portalRenderer.setMaxResolution(preset.maxPortalRes);
+    }
     
     // Update quality button states
     this.qualityBtns.forEach(btn => {
@@ -385,6 +468,84 @@ export class Game {
     
     // Restore all visibility
     this.levelManager.showAllLevels();
+  }
+
+  /**
+   * Initialize GPU timing extension for measuring actual GPU render time
+   */
+  private initGPUTiming(): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    
+    // Try to get the disjoint timer query extension
+    this.gpuTimerExt = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    
+    if (this.gpuTimerExt) {
+      this.gpuTimingAvailable = true;
+      console.log('GPU timing available (EXT_disjoint_timer_query_webgl2)');
+    } else {
+      console.log('GPU timing not available - browser may have disabled it for security');
+    }
+  }
+
+  /**
+   * Start a GPU timing query (call before render operations)
+   */
+  private startGPUTimer(): void {
+    if (!this.gpuTimingAvailable || this.gpuQueryPending) return;
+    
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    
+    // Check for GPU disjoint (timer became invalid)
+    const disjoint = gl.getParameter(this.gpuTimerExt.GPU_DISJOINT_EXT);
+    if (disjoint) {
+      // Discard any pending query
+      this.gpuQueryPending = false;
+    }
+    
+    // Create and start a new query
+    this.gpuQuery = gl.createQuery();
+    if (this.gpuQuery) {
+      gl.beginQuery(this.gpuTimerExt.TIME_ELAPSED_EXT, this.gpuQuery);
+    }
+  }
+
+  /**
+   * End a GPU timing query (call after render operations)
+   */
+  private endGPUTimer(): void {
+    if (!this.gpuTimingAvailable || !this.gpuQuery) return;
+    
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    gl.endQuery(this.gpuTimerExt.TIME_ELAPSED_EXT);
+    this.gpuQueryPending = true;
+  }
+
+  /**
+   * Poll for GPU timing result (non-blocking)
+   */
+  private pollGPUTimer(): void {
+    if (!this.gpuTimingAvailable || !this.gpuQueryPending || !this.gpuQuery) return;
+    
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    
+    // Check if result is available
+    const available = gl.getQueryParameter(this.gpuQuery, gl.QUERY_RESULT_AVAILABLE);
+    
+    if (available) {
+      // Check for disjoint (GPU context was lost/reset)
+      const disjoint = gl.getParameter(this.gpuTimerExt.GPU_DISJOINT_EXT);
+      
+      if (!disjoint) {
+        // Get the result in nanoseconds, convert to milliseconds
+        const timeNs = gl.getQueryParameter(this.gpuQuery, gl.QUERY_RESULT);
+        this.perfStats.gpuTime = timeNs / 1_000_000;
+      }
+      
+      // Clean up
+      gl.deleteQuery(this.gpuQuery);
+      this.gpuQuery = null;
+      this.gpuQueryPending = false;
+    }
   }
 
   /**
@@ -478,6 +639,99 @@ export class Game {
     if (this.input.wasKeyJustPressed('KeyR')) {
       this.cycleResolution();
     }
+
+    // Debug toggles (only when perf stats visible)
+    if (this.showPerfStats) {
+      if (this.input.wasKeyJustPressed('Digit1')) {
+        this.debugToggles.postProcessing = !this.debugToggles.postProcessing;
+        // Sync portal gamma mode - when post-processing is OFF, portals convert to sRGB themselves
+        this.updatePortalGammaMode();
+      }
+      if (this.input.wasKeyJustPressed('Digit2')) {
+        this.debugToggles.particles = !this.debugToggles.particles;
+        // Update all portal particle visibility
+        const allPortals = this.levelManager.getAllPortals();
+        for (const portal of allPortals) {
+          portal.setParticlesVisible(this.debugToggles.particles);
+        }
+        // Update grapple system particle visibility
+        this.grappleSystem.setParticlesEnabled(this.debugToggles.particles);
+      }
+      if (this.input.wasKeyJustPressed('Digit4')) {
+        this.debugToggles.portalRenders = !this.debugToggles.portalRenders;
+      }
+      // 5: Cycle portal render resolution
+      if (this.input.wasKeyJustPressed('Digit5')) {
+        this.portalResManualOverride = true;
+        this.portalResIndex = (this.portalResIndex + 1) % this.PORTAL_RES_OPTIONS.length;
+        this.portalRenderer.setMaxResolution(this.PORTAL_RES_OPTIONS[this.portalResIndex]);
+      }
+      // 6: Toggle HalfFloat render target
+      if (this.input.wasKeyJustPressed('Digit6')) {
+        this.debugToggles.halfFloat = !this.debugToggles.halfFloat;
+        this.recreateRenderTarget();
+      }
+      // 7: Toggle FXAA (both dither pass and portal shader)
+      if (this.input.wasKeyJustPressed('Digit7')) {
+        this.debugToggles.fxaa = !this.debugToggles.fxaa;
+        this.aaEnabled = this.debugToggles.fxaa;
+        this.ditherMaterial.uniforms.aaEnabled.value = this.aaEnabled;
+        // Also toggle portal FXAA (replaces MSAA for anti-aliasing in portals)
+        for (const portal of this.levelManager.getAllPortals()) {
+          portal.setFXAA(this.debugToggles.fxaa);
+        }
+      }
+      // 8: Toggle dithering
+      if (this.input.wasKeyJustPressed('Digit8')) {
+        this.debugToggles.dither = !this.debugToggles.dither;
+        this.ditherMaterial.uniforms.ditherEnabled.value = this.debugToggles.dither;
+      }
+      // 9: Toggle Level 3 debris
+      if (this.input.wasKeyJustPressed('Digit9')) {
+        this.debugToggles.debris = !this.debugToggles.debris;
+        const level3 = this.levelManager.getLevel<Level3>(3);
+        if (level3) {
+          level3.setDebrisVisible(this.debugToggles.debris);
+        }
+      }
+      // 0: Toggle LineMaterial resolution updates during portal renders
+      if (this.input.wasKeyJustPressed('Digit0')) {
+        this.debugToggles.portalResUpdate = !this.debugToggles.portalResUpdate;
+      }
+      // T: Toggle Level 3 in portal renders
+      if (this.input.wasKeyJustPressed('KeyT')) {
+        this.debugToggles.level3InPortal = !this.debugToggles.level3InPortal;
+      }
+      // Y: Toggle Level 2 in portal renders
+      if (this.input.wasKeyJustPressed('KeyY')) {
+        this.debugToggles.level2InPortal = !this.debugToggles.level2InPortal;
+      }
+      // U: Toggle dither pass (isolates scene-to-texture vs dither pass cost)
+      if (this.input.wasKeyJustPressed('KeyU')) {
+        this.debugToggles.ditherPass = !this.debugToggles.ditherPass;
+      }
+      // I: Toggle raw passthrough (bypasses all shader processing, just copies texture)
+      if (this.input.wasKeyJustPressed('KeyI')) {
+        this.debugToggles.rawPassthrough = !this.debugToggles.rawPassthrough;
+        this.ditherMaterial.uniforms.rawPassthrough.value = this.debugToggles.rawPassthrough;
+      }
+      // O: Toggle Nearest vs Linear filtering (1 texel vs 4 per sample)
+      if (this.input.wasKeyJustPressed('KeyO')) {
+        this.debugToggles.nearestFilter = !this.debugToggles.nearestFilter;
+        const filter = this.debugToggles.nearestFilter ? THREE.NearestFilter : THREE.LinearFilter;
+        this.mainRenderTarget.texture.minFilter = filter;
+        this.mainRenderTarget.texture.magFilter = filter;
+        this.mainRenderTarget.texture.needsUpdate = true;
+      }
+      // G: Toggle portal gamma correction (debug for color consistency issues)
+      if (this.input.wasKeyJustPressed('KeyG')) {
+        this.debugToggles.portalGamma = !this.debugToggles.portalGamma;
+        this.updatePortalGammaMode();
+      }
+    }
+
+    // Poll for GPU timer result from previous frame
+    this.pollGPUTimer();
 
     // Handle pause/resume
     const escPressed = this.input.wasKeyJustPressed('Escape');
@@ -579,7 +833,10 @@ export class Game {
 
     // Process any pending level changes AFTER physics step
     // This prevents modifying physics world during step
-    this.levelManager.processPendingLevelChanges();
+    if (this.levelManager.processPendingLevelChanges()) {
+      // Sync gamma mode for any new portals from loaded levels
+      this.updatePortalGammaMode();
+    }
 
     // Level 0 portal stress test controls (must be after physics step)
     if (this.player.currentLevelId === 0) {
@@ -742,38 +999,80 @@ export class Game {
     // Check for nearby signposts
     this.checkSignposts();
 
+    // Start GPU timing for all render operations
+    this.startGPUTimer();
+
     // Render portal views with level culling
     // Each portal only renders its destination level for GPU efficiency
     t0 = performance.now();
-    this.portalRenderer.renderAll(
-      allPortals, 
-      this.scene,
-      this.player.currentLevelId,
-      // Before each portal render: show only the destination level and set grapple visibility
-      (sourcePortal: Portal, destLevelId: number) => {
-        this.levelManager.showOnlyLevel(destLevelId, false); // Don't touch portal visibility (handled by renderPortal)
-        // Show grapple segments that go through this portal
-        this.grappleSystem.setPortalRenderMode(sourcePortal);
-      },
-      // After all portal renders: restore grapple to main render mode
-      () => {
-        this.grappleSystem.setMainRenderMode();
-      }
-    );
+    if (this.debugToggles.portalRenders) {
+      // Filter portals based on debug toggles - skip rendering certain destinations
+      const filteredPortals = allPortals.filter(p => {
+        if (!p.destination) return true;
+        const destLevel = p.destination.levelId;
+        if (destLevel === 3 && !this.debugToggles.level3InPortal) return false;
+        if (destLevel === 2 && !this.debugToggles.level2InPortal) return false;
+        return true;
+      });
+      
+      // Temporarily disable resolution/scale callbacks if toggle is off
+      const resCallback = this.debugToggles.portalResUpdate 
+        ? (w: number, h: number) => this.levelManager.onResize(w, h)
+        : null;
+      const scaleCallback = this.debugToggles.portalResUpdate
+        ? (scale: number) => this.levelManager.setMinPixelWidthScale(scale)
+        : null;
+      this.portalRenderer.setResolutionUpdateCallback(resCallback!);
+      this.portalRenderer.setMinPixelWidthScaleCallback(scaleCallback!);
+      
+      this.portalRenderer.renderAll(
+        filteredPortals, 
+        this.scene,
+        this.player.currentLevelId,
+        // Before each portal render: show only the destination level and set grapple visibility
+        (sourcePortal: Portal, destLevelId: number) => {
+          this.levelManager.showOnlyLevel(destLevelId, false); // Don't touch portal visibility (handled by renderPortal)
+          // Show grapple segments that go through this portal
+          this.grappleSystem.setPortalRenderMode(sourcePortal);
+        },
+        // After all portal renders: restore grapple to main render mode
+        () => {
+          this.grappleSystem.setMainRenderMode();
+        }
+      );
+      
+      // Restore callbacks
+      this.portalRenderer.setResolutionUpdateCallback((w, h) => this.levelManager.onResize(w, h));
+      this.portalRenderer.setMinPixelWidthScaleCallback((scale) => this.levelManager.setMinPixelWidthScale(scale));
+    }
     this.perfStats.portalRender = performance.now() - t0;
 
     // Render main view - show only current level
     t0 = performance.now();
     this.levelManager.showOnlyLevel(this.player.currentLevelId);
     
-    // Render scene to offscreen target
-    this.renderer.setRenderTarget(this.mainRenderTarget);
+    // Render scene to offscreen target (or directly to screen if post-processing disabled)
+    if (this.debugToggles.postProcessing) {
+      this.renderer.setRenderTarget(this.mainRenderTarget);
+    } else {
+      this.renderer.setRenderTarget(null);
+    }
     this.renderer.render(this.scene, this.camera);
+    this.perfStats.mainRender = performance.now() - t0;
     
     // Apply dithering post-process to final output (reduces color banding)
-    this.renderer.setRenderTarget(null);
-    this.renderer.render(this.ditherScene, this.ditherCamera);
-    this.perfStats.mainRender = performance.now() - t0;
+    t0 = performance.now();
+    if (this.debugToggles.postProcessing) {
+      this.renderer.setRenderTarget(null);
+      // Only render dither pass if enabled (allows isolating scene-to-texture cost)
+      if (this.debugToggles.ditherPass) {
+        this.renderer.render(this.ditherScene, this.ditherCamera);
+      }
+    }
+    this.perfStats.postProcess = performance.now() - t0;
+
+    // End GPU timing
+    this.endGPUTimer();
     
     // Restore all visibility after rendering (for physics raycasts, etc.)
     this.levelManager.showAllLevels();
@@ -902,9 +1201,6 @@ export class Game {
     const velocity = this.player.getVelocity();
 
     for (const portal of portals) {
-      // Skip portals that haven't fully expanded yet
-      if (!portal.isFullyExpanded()) continue;
-      
       // Pass camera's near clip distance to teleport before visually crossing
       const crossing = portal.checkCrossing(prevPos, currPos, this.camera.near);
       if (crossing) {
@@ -1164,7 +1460,6 @@ export class Game {
       const info = this.renderer.info;
       const allPortals = this.levelManager.getAllPortals();
       const visiblePortals = this.portalRenderer.getVisiblePortalCount(allPortals, this.player.currentLevelId);
-      const resolution = this.portalRenderer.getCurrentResolution(visiblePortals);
 
       // Level 0 portal stress test info
       let level0Section = '';
@@ -1178,23 +1473,68 @@ export class Game {
         }
       }
 
-      const aaStatus = this.aaEnabled ? 'ON' : 'OFF';
       const resScale = this.RESOLUTION_OPTIONS[this.resolutionIndex].label;
       const qualityLabel = this.currentQuality.charAt(0).toUpperCase() + this.currentQuality.slice(1);
+      
+      // GPU timing display
+      const gpuTimeStr = this.perfStats.gpuTime >= 0 
+        ? `${this.perfStats.gpuTime.toFixed(2)}ms`
+        : 'N/A';
+      
+      // Debug toggle states
+      const toggleStatus = (on: boolean) => on ? '<span style="color: #0f0">ON</span>' : '<span style="color: #f00">OFF</span>';
+      
+      // Calculate actual frame time from FPS for comparison
+      const actualFrameTime = this.fps > 0 ? (1000 / this.fps).toFixed(2) : '?';
+      
+      // Portal resolution display
+      const portalResValue = this.PORTAL_RES_OPTIONS[this.portalResIndex];
+      const portalRes = portalResValue === -1 ? 'Native' : String(portalResValue);
+      const portalResOverride = this.portalResManualOverride ? ' <span style="color: #ff0">(manual)</span>' : '';
+      
+      // Get LineMaterial count from level manager
+      const lineMaterialCount = this.levelManager.getLineMaterialCount();
+      
+      // Render target info
+      const rt = this.renderTargetStats;
+      const canvasW = window.innerWidth;
+      const canvasH = window.innerHeight;
+      const dpr = window.devicePixelRatio;
+      const currentDpr = this.getCurrentPixelRatio();
+      
+      // Calculate ms per megapixel for non-linear scaling analysis
+      const msPerMpx = rt.megapixels > 0 ? (this.perfStats.gpuTime / rt.megapixels).toFixed(2) : '?';
       
       this.hud.innerHTML = `
         <span style="color: #888">P to hide debug | L: AA | R: Res</span><br>
         <br>
-        FPS: ${this.fps} | Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)}) | Quality: ${qualityLabel} | AA: ${aaStatus} | Res: ${resScale}<br>
+        FPS: ${this.fps} | Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)}) | Quality: ${qualityLabel} | Res: ${resScale}<br>
         Velocity: (${fmt(vel.x, 2)}, ${fmt(vel.y, 2)}, ${fmt(vel.z, 2)}) | Speed: ${speed}<br>
         Current Level: ${this.player.currentLevelId} | Grapple: ${grappleStatus}<br>
         Loaded Levels: [${loadedLevels}]${level0Section}<br>
         <br>
         <span style="color: #ff8800">== PERFORMANCE ==</span><br>
-        Frame: ${this.perfStats.total.toFixed(2)}ms | Physics: ${this.perfStats.physics.toFixed(2)}ms<br>
-        Particles: ${this.perfStats.particles.toFixed(2)}ms | Portal Render: ${this.perfStats.portalRender.toFixed(2)}ms | Main: ${this.perfStats.mainRender.toFixed(2)}ms<br>
-        Draw Calls: ${info.render.calls} | Triangles: ${(info.render.triangles / 1000).toFixed(1)}k | Textures: ${info.memory.textures}<br>
-        Portals: ${allPortals.length} total, ${visiblePortals} visible | Resolution: ${resolution}x${resolution}
+        CPU Frame: ${this.perfStats.total.toFixed(2)}ms | GPU: ${gpuTimeStr} | Actual: ${actualFrameTime}ms<br>
+        Physics: ${this.perfStats.physics.toFixed(2)}ms | Particles: ${this.perfStats.particles.toFixed(2)}ms<br>
+        Portal Render: ${this.perfStats.portalRender.toFixed(2)}ms | Main: ${this.perfStats.mainRender.toFixed(2)}ms | Post: ${this.perfStats.postProcess.toFixed(2)}ms<br>
+        Draw Calls: ${info.render.calls} | Triangles: ${(info.render.triangles / 1000).toFixed(1)}k | Textures: ${info.memory.textures} | LineMats: ${lineMaterialCount}<br>
+        Portals: ${allPortals.length} total, ${visiblePortals} visible | Max Res: ${portalRes}${portalResOverride}<br>
+        <br>
+        <span style="color: #ff8800">== RENDER TARGET ==</span><br>
+        Canvas: ${canvasW}×${canvasH} | DPR: ${dpr.toFixed(2)} (using ${currentDpr.toFixed(2)})<br>
+        RT Size: <span style="color: #ff0">${rt.width}×${rt.height}</span> = <span style="color: #ff0">${rt.megapixels.toFixed(2)}MP</span> | Format: ${this.debugToggles.halfFloat ? 'F16' : 'U8'} (${rt.memoryMB.toFixed(1)}MB)<br>
+        <span style="color: #0ff">ms/MP: ${msPerMpx}</span> (should be constant if scaling linearly)<br>
+        <br>
+        <span style="color: #ff8800">== DEBUG TOGGLES ==</span><br>
+        1: Post-Process ${toggleStatus(this.debugToggles.postProcessing)} | 2: Particles ${toggleStatus(this.debugToggles.particles)}<br>
+        4: Portal Renders ${toggleStatus(this.debugToggles.portalRenders)}<br>
+        5: Portal Res (${portalRes}) | 6: HalfFloat ${toggleStatus(this.debugToggles.halfFloat)}<br>
+        7: FXAA ${toggleStatus(this.debugToggles.fxaa)} | 8: Dither ${toggleStatus(this.debugToggles.dither)}<br>
+        9: L3 Debris ${toggleStatus(this.debugToggles.debris)} | 0: Portal ResUpd ${toggleStatus(this.debugToggles.portalResUpdate)}<br>
+        T: L3 in Portal ${toggleStatus(this.debugToggles.level3InPortal)} | Y: L2 in Portal ${toggleStatus(this.debugToggles.level2InPortal)}<br>
+        U: DitherPass ${toggleStatus(this.debugToggles.ditherPass)} <span style="color: #888">(OFF = scene-to-texture only)</span><br>
+        I: RawPass ${toggleStatus(this.debugToggles.rawPassthrough)} | O: NearestFilter ${toggleStatus(this.debugToggles.nearestFilter)} <span style="color: #888">(1 vs 4 texel fetches)</span><br>
+        G: PortalGamma ${toggleStatus(this.debugToggles.portalGamma)} <span style="color: #888">(try OFF if portals look too bright)</span>
       `;
     } else {
       this.hud.innerHTML = '';
@@ -1235,5 +1575,21 @@ export class Game {
    */
   getAllPortals(): Portal[] {
     return this.levelManager.getAllPortals();
+  }
+
+  /**
+   * Sync portal gamma mode with post-processing state.
+   * Portal textures are always LINEAR (render targets don't apply outputColorSpace).
+   * - When post-processing is OFF: portals convert to sRGB (built-in materials do this via Three.js)
+   * - When post-processing is ON: portals output linear (dither pass handles conversion)
+   * The portalGamma debug toggle can override this for testing.
+   */
+  private updatePortalGammaMode(): void {
+    // When post-processing is OFF, portals need gamma unless debug toggle disables it
+    // When post-processing is ON, portals output linear (dither handles gamma)
+    const applyGamma = !this.debugToggles.postProcessing && this.debugToggles.portalGamma;
+    for (const portal of this.levelManager.getAllPortals()) {
+      portal.setApplyGamma(applyGamma);
+    }
   }
 }

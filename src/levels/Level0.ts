@@ -63,27 +63,27 @@ export class Level0 extends LevelChunk {
     this.sceneRef = scene;
     this.worldRef = world;
 
-    // Ground - orange tint
-    this.createGround(scene, world, 150, 0x443322);
+    // Ground - near-black with warm tint
+    this.createGround(scene, world, 150, 0x060402);
 
     // === Entry Portal from Hub (Level 1) ===
     this.createBox(
       scene, world,
       new THREE.Vector3(-2.5, 2.5, 20),
       new THREE.Vector3(0.5, 5, 0.5),
-      0x664422
+      0x080502
     );
     this.createBox(
       scene, world,
       new THREE.Vector3(2.5, 2.5, 20),
       new THREE.Vector3(0.5, 5, 0.5),
-      0x664422
+      0x080502
     );
     this.createBox(
       scene, world,
       new THREE.Vector3(0, 5.5, 20),
       new THREE.Vector3(6, 0.5, 0.5),
-      0x664422
+      0x080502
     );
 
     this.addPortal(
@@ -99,13 +99,13 @@ export class Level0 extends LevelChunk {
       scene, world,
       new THREE.Vector3(0, 0.25, 15),
       new THREE.Vector3(10, 0.5, 10),
-      0x554433
+      0x060403
     );
 
     // Instructions sign
     const instructionGeo = new THREE.PlaneGeometry(12, 3);
     const instructionMat = new THREE.MeshBasicMaterial({ 
-      color: 0x222222,
+      color: 0x030303,
       side: THREE.DoubleSide 
     });
     const instructionSign = new THREE.Mesh(instructionGeo, instructionMat);
@@ -193,10 +193,10 @@ export class Level0 extends LevelChunk {
     for (let i = 0; i < labels.length; i++) {
       const labelGeo = new THREE.PlaneGeometry(3, 0.8);
       const labelMat = new THREE.MeshBasicMaterial({
-        color: 0x222222,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.8,
+      color: 0x030303,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.8,
       });
       const label = new THREE.Mesh(labelGeo, labelMat);
       label.position.set(
@@ -235,49 +235,49 @@ export class Level0 extends LevelChunk {
     // VARIATION 1: Classic Black + Cyan (original Tron aesthetic)
     addTronBlock(tronSpacing * 0, {
       edgeColor: 0x00ffff,
-      baseColor: 0x0a0a12,
+      baseColor: 0x030308,
     });
 
     // VARIATION 2: Black + Orange (Tron Legacy Clu style)
     addTronBlock(tronSpacing * 1, {
       edgeColor: 0xff6600,
-      baseColor: 0x0a0a0a,
+      baseColor: 0x040404,
     });
 
     // VARIATION 3: Black + Magenta/Pink
     addTronBlock(tronSpacing * 2, {
       edgeColor: 0xff00aa,
-      baseColor: 0x0a0a12,
+      baseColor: 0x040306,
     });
 
     // VARIATION 4: Black + Green (Matrix style)
     addTronBlock(tronSpacing * 3, {
       edgeColor: 0x00ff44,
-      baseColor: 0x050a05,
+      baseColor: 0x020502,
     });
 
     // VARIATION 5: Deep Blue tint + Light Blue edges
     addTronBlock(tronSpacing * 4, {
       edgeColor: 0x44aaff,
-      baseColor: 0x0a1020, // Dark blue tint
+      baseColor: 0x030508, // Dark blue tint
     });
 
     // VARIATION 6: Deep Purple tint + Violet edges
     addTronBlock(tronSpacing * 5, {
       edgeColor: 0xaa66ff,
-      baseColor: 0x120a18, // Dark purple tint
+      baseColor: 0x05030a, // Dark purple tint
     });
 
     // VARIATION 7: Deep Red tint + Red edges (danger/warning)
     addTronBlock(tronSpacing * 6, {
       edgeColor: 0xff3333,
-      baseColor: 0x180a0a, // Dark red tint
+      baseColor: 0x080303, // Dark red tint
     });
 
     // VARIATION 8: Charcoal + White edges (high contrast)
     addTronBlock(tronSpacing * 7, {
       edgeColor: 0xffffff,
-      baseColor: 0x1a1a1a, // Dark gray
+      baseColor: 0x080808, // Dark gray
     });
 
     // Third row - Tinted bases with matching emissive glow
@@ -302,71 +302,55 @@ export class Level0 extends LevelChunk {
     // VARIATION 9: Navy blue with cyan glow
     addTronBlock2(tronSpacing * 0, {
       edgeColor: 0x00ffff,
-      baseColor: 0x0a1525,
-      emissiveColor: 0x003344,
-      emissiveIntensity: 0.2,
+      baseColor: 0x030608,
     });
 
     // VARIATION 10: Dark teal with bright teal edges
     addTronBlock2(tronSpacing * 1, {
       edgeColor: 0x00ffcc,
-      baseColor: 0x0a1815,
-      emissiveColor: 0x002220,
-      emissiveIntensity: 0.15,
+      baseColor: 0x030806,
     });
 
     // VARIATION 11: Burgundy with pink glow
     addTronBlock2(tronSpacing * 2, {
       edgeColor: 0xff4488,
-      baseColor: 0x1a0a10,
-      emissiveColor: 0x220011,
-      emissiveIntensity: 0.2,
+      baseColor: 0x080305,
     });
 
     // VARIATION 12: Deep forest with lime edges
     addTronBlock2(tronSpacing * 3, {
       edgeColor: 0xaaff00,
-      baseColor: 0x0a120a,
-      emissiveColor: 0x112200,
-      emissiveIntensity: 0.15,
+      baseColor: 0x030603,
     });
 
     // VARIATION 13: Warm charcoal with gold edges
     addTronBlock2(tronSpacing * 4, {
       edgeColor: 0xffcc00,
-      baseColor: 0x151510,
-      emissiveColor: 0x221a00,
-      emissiveIntensity: 0.2,
+      baseColor: 0x060604,
     });
 
     // VARIATION 14: Cool gray with ice blue
     addTronBlock2(tronSpacing * 5, {
       edgeColor: 0x88ddff,
-      baseColor: 0x121518,
-      emissiveColor: 0x0a1520,
-      emissiveIntensity: 0.15,
+      baseColor: 0x040608,
     });
 
     // VARIATION 15: Midnight with electric purple
     addTronBlock2(tronSpacing * 6, {
       edgeColor: 0xcc44ff,
-      baseColor: 0x100a18,
-      emissiveColor: 0x1a0033,
-      emissiveIntensity: 0.25,
+      baseColor: 0x05030a,
     });
 
     // VARIATION 16: Slate with silver/white (subtle, elegant)
     addTronBlock2(tronSpacing * 7, {
       edgeColor: 0xcccccc,
-      baseColor: 0x1a1a1e,
-      emissiveColor: 0x222228,
-      emissiveIntensity: 0.1,
+      baseColor: 0x080808,
     });
 
     // Row labels
     const rowLabelGeo = new THREE.PlaneGeometry(8, 0.8);
     const rowLabelMat = new THREE.MeshBasicMaterial({
-      color: 0x333333,
+      color: 0x040404,
       side: THREE.DoubleSide,
       transparent: true,
       opacity: 0.7,
@@ -408,8 +392,23 @@ export class Level0 extends LevelChunk {
    * LineMaterial requires screen resolution for proper line width calculation
    */
   onResize(width: number, height: number): void {
+    super.onResize(width, height); // Handle signposts
     for (const mat of this.lineMaterials) {
       mat.resolution.set(width, height);
+    }
+  }
+
+  /**
+   * Set minPixelWidthScale for all PerspectiveLineMaterials
+   * Used during portal rendering to scale line thickness appropriately
+   */
+  setMinPixelWidthScale(scale: number): void {
+    super.setMinPixelWidthScale(scale); // Handle signposts
+    for (const mat of this.lineMaterials) {
+      // Check if this is a PerspectiveLineMaterial with the scale uniform
+      if ('minPixelWidthScale' in mat) {
+        (mat as { minPixelWidthScale: number }).minPixelWidthScale = scale;
+      }
     }
   }
 
@@ -489,7 +488,7 @@ export class Level0 extends LevelChunk {
         this.sceneRef, this.worldRef,
         new THREE.Vector3(-25, y, -20),
         new THREE.Vector3(6, 1, this.gridSize * GRID_SPACING + 4),
-        0x445566
+        0x030406
       );
       
       // Right platform
@@ -497,7 +496,7 @@ export class Level0 extends LevelChunk {
         this.sceneRef, this.worldRef,
         new THREE.Vector3(25, y, -20),
         new THREE.Vector3(6, 1, this.gridSize * GRID_SPACING + 4),
-        0x445566
+        0x030406
       );
     }
   }

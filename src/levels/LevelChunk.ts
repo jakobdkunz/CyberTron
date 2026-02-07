@@ -111,8 +111,9 @@ export abstract class LevelChunk {
     for (const portal of this.portals) {
       portal.mesh.visible = visible;
       // Don't touch border.visible - managed by PortalRenderer
+      // Respect the portal's particle visibility flag (debug toggle)
       const sparkSystem = portal.getSparkSystem();
-      if (sparkSystem) sparkSystem.visible = visible;
+      if (sparkSystem) sparkSystem.visible = visible && portal.areParticlesVisible();
     }
   }
 
@@ -187,9 +188,33 @@ export abstract class LevelChunk {
   /**
    * Handle resolution change - override in subclasses that use LineMaterial
    * LineMaterial requires screen resolution for proper line width calculation
+   * Base implementation handles signposts; subclasses should call super.onResize()
    */
-  onResize(_width: number, _height: number): void {
-    // Default: no-op. Subclasses with LineMaterial should override.
+  onResize(width: number, height: number): void {
+    // Update signpost line materials
+    for (const signpost of this.signposts) {
+      signpost.onResize(width, height);
+    }
+  }
+
+  /**
+   * Set minPixelWidthScale for all PerspectiveLineMaterials
+   * Used during portal rendering to scale line thickness appropriately
+   * Base implementation handles signposts; subclasses should call super.setMinPixelWidthScale()
+   */
+  setMinPixelWidthScale(scale: number): void {
+    // Update signpost line materials
+    for (const signpost of this.signposts) {
+      signpost.setMinPixelWidthScale(scale);
+    }
+  }
+
+  /**
+   * Get count of LineMaterials in this level (for debugging)
+   * Override in subclasses that use LineMaterial
+   */
+  getLineMaterialCount(): number {
+    return 0; // Default: no line materials
   }
 
   /**
@@ -215,15 +240,14 @@ export abstract class LevelChunk {
     scene: THREE.Scene,
     world: RAPIER.World,
     size: number = 100,
-    color: number = 0x333333
+    color: number = 0x040404
   ): void {
     // Visual ground
     const groundGeo = new THREE.PlaneGeometry(size, size);
-    const groundMat = new THREE.MeshStandardMaterial({ color });
+    const groundMat = new THREE.MeshBasicMaterial({ color });
     const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.rotation.x = -Math.PI / 2;
     ground.position.copy(this.origin);
-    ground.receiveShadow = true;
     this.addMesh(scene, ground);
 
     // Physics ground
@@ -250,12 +274,10 @@ export abstract class LevelChunk {
 
     // Visual box
     const geo = new THREE.BoxGeometry(size.x, size.y, size.z);
-    const mat = new THREE.MeshStandardMaterial({ color });
+    const mat = new THREE.MeshBasicMaterial({ color });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.copy(worldPos);
     if (rotation) mesh.rotation.copy(rotation);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
     this.addMesh(scene, mesh);
 
     // Physics body
@@ -288,11 +310,9 @@ export abstract class LevelChunk {
 
     // Visual cylinder
     const geo = new THREE.CylinderGeometry(radius, radius, height, 16);
-    const mat = new THREE.MeshStandardMaterial({ color });
+    const mat = new THREE.MeshBasicMaterial({ color });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.copy(worldPos);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
     this.addMesh(scene, mesh);
 
     // Physics body (cylinder collider)

@@ -10,12 +10,14 @@ import { PLAYER_HEIGHT, PLAYER_RADIUS, JUMP_FORCE, GRAVITY } from '../types';
 // Roll correction speed (higher = faster correction)
 const ROLL_CORRECTION_SPEED = 8;
 
-// Ground movement - responsive with quick direction changes
-const GROUND_BASE_SPEED = 12.0;     // Speed reached quickly (units/sec)
-const GROUND_MAX_SPEED = 18.0;      // Max speed with sustained running (units/sec)
-const GROUND_ACCEL = 80.0;          // How fast we accelerate toward target (units/sec²)
-const GROUND_DECEL = 60.0;          // How fast we stop when no input (units/sec²)
-const GROUND_SPEED_BUILDUP = 3.0;   // How fast max speed increases from base to max (units/sec²)
+// Ground movement - instant base speed, cube root buildup to max
+const GROUND_BASE_SPEED = 12.0;       // Speed reached almost instantly (units/sec)
+const GROUND_MAX_SPEED = 30.0;        // Ultimate max speed with sustained running (units/sec)
+const GROUND_INSTANT_ACCEL = 200.0;   // Very fast acceleration to reach base speed (units/sec²)
+const GROUND_TURNAROUND_ACCEL = 55.0; // Acceleration when fighting backward momentum (units/sec²)
+const GROUND_BUILDUP_ACCEL = 20.0;    // Base acceleration for cube root buildup above base (units/sec²)
+const GROUND_STEERING_ACCEL = 80.0;   // Responsive direction changes while running (units/sec²)
+const GROUND_DECEL = 60.0;            // How fast we stop when no input (units/sec²)
 
 // Air movement - preserve momentum, moderate steering
 const AIR_MAX_SPEED = 12.0;         // Max speed achievable from air input (units/sec)
@@ -315,28 +317,120 @@ export class Player {
 
     if (this.isGrounded) {
       // === GROUND MOVEMENT ===
-      // Responsive: accelerate TOWARD target velocity (handles direction changes)
-      // Speed builds from BASE to MAX over time while running
+      // Almost instant acceleration to base speed (12), then cube root buildup to max (30)
+      // Steering (direction changes) stays responsive at all speeds
+      // Turning around still requires fighting through backward momentum
       
       if (hasInput) {
-        // Calculate target speed: starts at BASE, builds to MAX while running
+        // Speed component in the direction we want to go
         const speedAlongInput = this.horizontalVelocity.dot(inputDir);
-        const currentTargetSpeed = Math.max(GROUND_BASE_SPEED, 
-          Math.min(GROUND_MAX_SPEED, speedAlongInput + GROUND_SPEED_BUILDUP * scaledDt));
+        
+        // Check if we should preserve momentum (above max with agreeing input)
+        const preserveMomentum = currentSpeed > GROUND_MAX_SPEED && speedAlongInput > 0;
+        
+        // Determine acceleration for SPEED BUILDUP based on current momentum state
+        let speedAccel: number;
+        
+        if (speedAlongInput < -1.0) {
+          // Moving opposite to input direction - fighting backward momentum
+          // Use moderate acceleration so turning around feels natural
+          speedAccel = GROUND_TURNAROUND_ACCEL;
+        } else if (speedAlongInput < GROUND_BASE_SPEED * 0.95) {
+          // Below base speed - accelerate almost instantly to reach 12
+          speedAccel = GROUND_INSTANT_ACCEL;
+        } else if (speedAlongInput < GROUND_MAX_SPEED) {
+          // Between base and max - use cube root curve for buildup
+          // Acceleration proportional to (max - current)^(2/3) gives cube root shape:
+          // Fast initial buildup that gradually slows as we approach max
+          const remainingToMax = GROUND_MAX_SPEED - speedAlongInput;
+          const maxAboveBase = GROUND_MAX_SPEED - GROUND_BASE_SPEED;
+          
+          // Cube root factor with minimum to ensure we can reach max
+          const normalizedRemaining = remainingToMax / maxAboveBase;
+          const cubeRootFactor = Math.max(0.1, Math.pow(normalizedRemaining, 2/3));
+          speedAccel = GROUND_BUILDUP_ACCEL * cubeRootFactor;
+        } else {
+          // At or above max - no speed buildup needed
+          speedAccel = 0;
+        }
+        
+        // Calculate target speed
+        let targetSpeed: number;
+        if (preserveMomentum) {
+          // Above max with agreeing input - preserve current speed exactly
+          targetSpeed = currentSpeed;
+        } else if (currentSpeed <= GROUND_MAX_SPEED) {
+          // Normal case - build up toward max
+          targetSpeed = Math.min(GROUND_MAX_SPEED, 
+            Math.max(GROUND_BASE_SPEED, speedAlongInput + speedAccel * scaledDt));
+        } else {
+          // Above max but input doesn't agree (turning) - allow physics to work normally
+          targetSpeed = Math.max(GROUND_BASE_SPEED, speedAlongInput + speedAccel * scaledDt);
+        }
         
         // Target velocity is input direction at target speed
-        const targetVelocity = inputDir.clone().multiplyScalar(currentTargetSpeed);
+        const targetVelocity = inputDir.clone().multiplyScalar(targetSpeed);
         
-        // Accelerate toward target velocity
+        // Separate STEERING (direction) from SPEED BUILDUP
         const toTarget = targetVelocity.clone().sub(this.horizontalVelocity);
-        const distToTarget = toTarget.length();
         
-        if (distToTarget > SPEED_MIN) {
-          // Accelerate toward target, but don't overshoot
-          const accelAmount = Math.min(GROUND_ACCEL * scaledDt, distToTarget);
-          this.horizontalVelocity.add(toTarget.normalize().multiplyScalar(accelAmount));
+        if (this.horizontalVelocity.lengthSq() > SPEED_MIN * SPEED_MIN) {
+          // Have velocity - decompose into parallel (speed) and perpendicular (steering) components
+          const currentDir = this.horizontalVelocity.clone().normalize();
+          
+          // Parallel component = speed change (uses cube root buildup)
+          const parallelMag = toTarget.dot(currentDir);
+          
+          // Perpendicular component = steering (always responsive)
+          const perpComponent = toTarget.clone().sub(currentDir.clone().multiplyScalar(parallelMag));
+          
+          // Build final acceleration vector
+          const accelVector = new THREE.Vector3();
+          
+          // Parallel (speed) changes
+          if (Math.abs(parallelMag) > SPEED_MIN) {
+            if (preserveMomentum) {
+              // Above max with agreeing input - only allow speed INCREASES, never decreases
+              if (parallelMag > 0) {
+                const parallelAccelAmount = Math.min(speedAccel * scaledDt, parallelMag);
+                accelVector.add(currentDir.clone().multiplyScalar(parallelAccelAmount));
+              }
+              // Skip if parallelMag < 0 (would slow down)
+            } else {
+              // Normal case - apply speed changes
+              const parallelAccelAmount = Math.min(
+                speedAccel > 0 ? speedAccel * scaledDt : GROUND_STEERING_ACCEL * scaledDt,
+                Math.abs(parallelMag)
+              );
+              accelVector.add(currentDir.clone().multiplyScalar(parallelAccelAmount * Math.sign(parallelMag)));
+            }
+          }
+          
+          // Perpendicular (steering) - always responsive
+          if (perpComponent.length() > SPEED_MIN) {
+            const perpAccelAmount = Math.min(GROUND_STEERING_ACCEL * scaledDt, perpComponent.length());
+            accelVector.add(perpComponent.normalize().multiplyScalar(perpAccelAmount));
+          }
+          
+          this.horizontalVelocity.add(accelVector);
+          
+          // When preserving momentum, ensure we don't lose speed from steering
+          if (preserveMomentum) {
+            const newSpeed = this.horizontalVelocity.length();
+            if (newSpeed < currentSpeed && newSpeed > SPEED_MIN) {
+              // Steering reduced our speed - restore it
+              this.horizontalVelocity.multiplyScalar(currentSpeed / newSpeed);
+            }
+          }
         } else {
-          this.horizontalVelocity.copy(targetVelocity);
+          // No/little velocity - just accelerate toward target
+          const distToTarget = toTarget.length();
+          if (distToTarget > SPEED_MIN) {
+            const accelAmount = Math.min(speedAccel > 0 ? speedAccel * scaledDt : GROUND_INSTANT_ACCEL * scaledDt, distToTarget);
+            this.horizontalVelocity.add(toTarget.normalize().multiplyScalar(accelAmount));
+          } else {
+            this.horizontalVelocity.copy(targetVelocity);
+          }
         }
         
       } else {
@@ -357,11 +451,9 @@ export class Player {
       // Can steer to redirect momentum, but can't build speed beyond AIR_MAX_SPEED
       
       if (hasInput) {
-        // Target: input direction at current speed (or AIR_MAX_SPEED if slower)
-        const targetSpeed = Math.max(Math.min(currentSpeed, GROUND_MAX_SPEED), AIR_MAX_SPEED);
-        const targetVelocity = inputDir.clone().multiplyScalar(
-          Math.min(targetSpeed, Math.max(currentSpeed, AIR_MAX_SPEED))
-        );
+        // Target: input direction at current speed (preserve momentum, minimum AIR_MAX_SPEED)
+        const targetSpeed = Math.max(currentSpeed, AIR_MAX_SPEED);
+        const targetVelocity = inputDir.clone().multiplyScalar(targetSpeed);
         
         // Steer toward target - this redirects momentum rather than just adding
         const toTarget = targetVelocity.clone().sub(this.horizontalVelocity);

@@ -13,8 +13,8 @@ export class Level99 extends LevelChunk {
   }
 
   protected build(scene: THREE.Scene, world: RAPIER.World): void {
-    // Ground - bluish tint for campaign aesthetic
-    this.createGround(scene, world, 150, 0x222244);
+    // Ground - near-black with blue tint
+    this.createGround(scene, world, 150, 0x030306);
 
     // === Entry Portal from Hub (Level 1) ===
     
@@ -23,19 +23,19 @@ export class Level99 extends LevelChunk {
       scene, world,
       new THREE.Vector3(-2.5, 2.5, 15),
       new THREE.Vector3(0.5, 5, 0.5),
-      0x4466aa
+      0x030508
     );
     this.createBox(
       scene, world,
       new THREE.Vector3(2.5, 2.5, 15),
       new THREE.Vector3(0.5, 5, 0.5),
-      0x4466aa
+      0x030508
     );
     this.createBox(
       scene, world,
       new THREE.Vector3(0, 5.5, 15),
       new THREE.Vector3(6, 0.5, 0.5),
-      0x4466aa
+      0x030508
     );
 
     // Entry portal (blue) - links back to Hub
@@ -52,13 +52,13 @@ export class Level99 extends LevelChunk {
       scene, world,
       new THREE.Vector3(0, 0.25, 12),
       new THREE.Vector3(10, 0.5, 6),
-      0x334466
+      0x030506
     );
 
     // === Welcome Area ===
     
     // Central monument
-    this.createCylinder(scene, world, new THREE.Vector3(0, 3, 0), 1.5, 6, 0x556688);
+    this.createCylinder(scene, world, new THREE.Vector3(0, 3, 0), 1.5, 6, 0x030406);
     
     // Glowing top
     const monumentTop = new THREE.Mesh(
@@ -74,7 +74,7 @@ export class Level99 extends LevelChunk {
       const radius = 12;
       const x = Math.cos(angle) * radius;
       const z = Math.sin(angle) * radius;
-      this.createCylinder(scene, world, new THREE.Vector3(x, 2, z), 0.6, 4, 0x445577);
+      this.createCylinder(scene, world, new THREE.Vector3(x, 2, z), 0.6, 4, 0x030406);
     }
 
     // === Path to First Challenge ===
@@ -84,7 +84,7 @@ export class Level99 extends LevelChunk {
       scene, world,
       new THREE.Vector3(0, 0.1, -15),
       new THREE.Vector3(8, 0.2, 20),
-      0x334455
+      0x030405
     );
 
     // Decorative side lights
@@ -115,7 +115,7 @@ export class Level99 extends LevelChunk {
       scene, world,
       new THREE.Vector3(0, 1, -35),
       new THREE.Vector3(16, 2, 12),
-      0x445566
+      0x030406
     );
 
     // Stairs leading up
@@ -124,7 +124,7 @@ export class Level99 extends LevelChunk {
         scene, world,
         new THREE.Vector3(0, 0.25 + i * 0.5, -27 + i * 0.8),
         new THREE.Vector3(6, 0.5, 1),
-        0x3a4a5a
+        0x030405
       );
     }
 
@@ -158,19 +158,19 @@ export class Level99 extends LevelChunk {
       scene, world,
       new THREE.Vector3(-2.5, 4.5, -50),
       new THREE.Vector3(0.5, 5, 0.5),
-      0x6688aa
+      0x040608
     );
     this.createBox(
       scene, world,
       new THREE.Vector3(2.5, 4.5, -50),
       new THREE.Vector3(0.5, 5, 0.5),
-      0x6688aa
+      0x040608
     );
     this.createBox(
       scene, world,
       new THREE.Vector3(0, 7.5, -50),
       new THREE.Vector3(6, 0.5, 0.5),
-      0x6688aa
+      0x040608
     );
 
     // Exit portal (green for now - returns to hub until more campaign levels exist)
@@ -184,7 +184,7 @@ export class Level99 extends LevelChunk {
 
     // "Coming Soon" sign (visual only)
     const signGeo = new THREE.BoxGeometry(4, 1.5, 0.2);
-    const signMat = new THREE.MeshBasicMaterial({ color: 0xffaa00 });
+    const signMat = new THREE.MeshBasicMaterial({ color: 0x080500 });
     const sign = new THREE.Mesh(signGeo, signMat);
     sign.position.set(this.origin.x + 5, this.origin.y + 5, this.origin.z - 50);
     this.addMesh(scene, sign);

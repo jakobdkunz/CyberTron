@@ -49,11 +49,7 @@ export class Signpost {
     const postWidth = 0.12;
     
     // Dark base material
-    const baseMat = new THREE.MeshStandardMaterial({
-      color: 0x0a0a12,
-      metalness: 0.4,
-      roughness: 0.6,
-    });
+    const baseMat = new THREE.MeshBasicMaterial({ color: 0x0a0a12 });
     
     // Post
     const postGeo = new THREE.BoxGeometry(postWidth, postHeight, postWidth);
@@ -239,6 +235,19 @@ export class Signpost {
   onResize(width: number, height: number): void {
     for (const mat of this.lineMaterials) {
       mat.resolution.set(width, height);
+    }
+  }
+  
+  /**
+   * Set minPixelWidthScale for all PerspectiveLineMaterials
+   * Used during portal rendering to scale line thickness appropriately
+   */
+  setMinPixelWidthScale(scale: number): void {
+    for (const mat of this.lineMaterials) {
+      // Check if this is a PerspectiveLineMaterial with the scale uniform
+      if ('minPixelWidthScale' in mat) {
+        (mat as { minPixelWidthScale: number }).minPixelWidthScale = scale;
+      }
     }
   }
   

@@ -95,13 +95,16 @@ export class LevelManager {
 
   /**
    * Process any pending level changes (call AFTER world.step())
+   * @returns true if any levels were loaded/unloaded
    */
-  processPendingLevelChanges(): void {
+  processPendingLevelChanges(): boolean {
     if (this.pendingLevelChange !== null) {
       const levelId = this.pendingLevelChange;
       this.pendingLevelChange = null;
       this.ensureLinkedLevelsLoadedImmediate(levelId);
+      return true;
     }
+    return false;
   }
 
   /**
@@ -354,5 +357,30 @@ export class LevelManager {
         level.onResize(width, height);
       }
     }
+  }
+
+  /**
+   * Set minPixelWidthScale on all loaded levels' PerspectiveLineMaterials
+   * Used during portal rendering to scale line thickness appropriately
+   */
+  setMinPixelWidthScale(scale: number): void {
+    for (const level of this.levels.values()) {
+      if (level.loaded && typeof level.setMinPixelWidthScale === 'function') {
+        level.setMinPixelWidthScale(scale);
+      }
+    }
+  }
+
+  /**
+   * Get total count of LineMaterials across all loaded levels (for debugging)
+   */
+  getLineMaterialCount(): number {
+    let count = 0;
+    for (const level of this.levels.values()) {
+      if (level.loaded) {
+        count += level.getLineMaterialCount();
+      }
+    }
+    return count;
   }
 }

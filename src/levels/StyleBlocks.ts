@@ -62,17 +62,9 @@ export function createGlowBlock(
   color: number = 0x00ffff
 ): { mesh: THREE.Mesh; update?: (dt: number, time: number) => void } {
   const geo = new THREE.BoxGeometry(size.x, size.y, size.z);
-  const mat = new THREE.MeshStandardMaterial({
-    color: color,
-    emissive: color,
-    emissiveIntensity: 0.5,
-    metalness: 0.8,
-    roughness: 0.2,
-  });
+  const mat = new THREE.MeshBasicMaterial({ color });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.copy(position);
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
   
   return { mesh };
 }
@@ -81,8 +73,6 @@ export interface TronBlockOptions {
   edgeColor?: number;
   bevelSize?: number;
   baseColor?: number;        // Tint color for the base (default: 0x0a0a12 near-black)
-  emissiveColor?: number;    // Optional emissive glow on the base
-  emissiveIntensity?: number;
   worldLineWidth?: number;   // Edge line width in world units (default: 0.03) - controls perspective scaling
   minPixelWidth?: number;    // Minimum line width in pixels (default: 1.0) - prevents aliasing at distance
   world?: RAPIER.World;      // If provided, creates physics collision
@@ -112,9 +102,7 @@ export function createTronBlock(
   const {
     edgeColor = 0x00ffff,
     bevelSize = 0.15,
-    baseColor = 0x0a0a12,
-    emissiveColor,
-    emissiveIntensity = 0.3,
+    baseColor = 0x040408,
     worldLineWidth = 0.03,
     minPixelWidth = 1.0,
     world,
@@ -154,19 +142,9 @@ export function createTronBlock(
   baseGeo.rotateX(-Math.PI / 2);
   baseGeo.translate(0, -size.y / 2 + bevel, 0);
   
-  // Base material - can be tinted with optional emissive glow
-  const baseMat = new THREE.MeshStandardMaterial({
-    color: baseColor,
-    metalness: 0.1,
-    roughness: 0.8,
-    ...(emissiveColor !== undefined && {
-      emissive: emissiveColor,
-      emissiveIntensity: emissiveIntensity,
-    }),
-  });
+  // Base material - flat color (no lighting needed for tinted-black surfaces)
+  const baseMat = new THREE.MeshBasicMaterial({ color: baseColor });
   const baseMesh = new THREE.Mesh(baseGeo, baseMat);
-  baseMesh.castShadow = true;
-  baseMesh.receiveShadow = true;
   group.add(baseMesh);
   
   // Edge lines using PerspectiveLineMaterial for perspective-correct width with minimum threshold
@@ -352,22 +330,16 @@ export function createPulseBlock(
   color: number = 0xff00ff
 ): { mesh: THREE.Mesh; update?: (dt: number, time: number) => void } {
   const geo = new THREE.BoxGeometry(size.x, size.y, size.z);
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0x222222,
-    emissive: color,
-    emissiveIntensity: 0.5,
-    metalness: 0.7,
-    roughness: 0.3,
-  });
+  const baseColor = new THREE.Color(color);
+  const mat = new THREE.MeshBasicMaterial({ color: baseColor });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.copy(position);
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
   
   return {
     mesh,
     update: (_dt: number, time: number) => {
-      mat.emissiveIntensity = 0.3 + Math.sin(time * 2) * 0.4;
+      const intensity = 0.3 + Math.sin(time * 2) * 0.4;
+      mat.color.copy(baseColor).multiplyScalar(intensity);
     }
   };
 }
@@ -391,10 +363,8 @@ export function createGradientBlock(
     },
     vertexShader: `
       varying vec3 vPosition;
-      varying vec3 vWorldNormal;
       void main() {
         vPosition = position;
-        vWorldNormal = normalize(normalMatrix * normal);
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }
     `,
@@ -403,15 +373,9 @@ export function createGradientBlock(
       uniform vec3 colorBottom;
       uniform float height;
       varying vec3 vPosition;
-      varying vec3 vWorldNormal;
       void main() {
         float t = (vPosition.y + height * 0.5) / height;
-        vec3 baseColor = mix(colorBottom, colorTop, t);
-        
-        // Add some metallic shading
-        float lighting = 0.5 + 0.5 * dot(vWorldNormal, normalize(vec3(1.0, 1.0, 1.0)));
-        vec3 finalColor = baseColor * lighting;
-        
+        vec3 finalColor = mix(colorBottom, colorTop, t);
         gl_FragColor = vec4(finalColor, 1.0);
       }
     `,
@@ -419,8 +383,6 @@ export function createGradientBlock(
   
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.copy(position);
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
   
   return { mesh };
 }
@@ -438,14 +400,8 @@ export function createOutlineBlock(
   
   // Main block
   const mainGeo = new THREE.BoxGeometry(size.x, size.y, size.z);
-  const mainMat = new THREE.MeshStandardMaterial({
-    color: color,
-    metalness: 0.3,
-    roughness: 0.7,
-  });
+  const mainMat = new THREE.MeshBasicMaterial({ color });
   const mainMesh = new THREE.Mesh(mainGeo, mainMat);
-  mainMesh.castShadow = true;
-  mainMesh.receiveShadow = true;
   group.add(mainMesh);
   
   // Black outline (inverted normals, slightly larger)
@@ -469,12 +425,8 @@ export function createGlassBlock(
   tint: number = 0x88ccff
 ): { mesh: THREE.Mesh; update?: (dt: number, time: number) => void } {
   const geo = new THREE.BoxGeometry(size.x, size.y, size.z);
-  const mat = new THREE.MeshPhysicalMaterial({
+  const mat = new THREE.MeshBasicMaterial({
     color: tint,
-    metalness: 0,
-    roughness: 0,
-    transmission: 0.9,
-    thickness: 0.5,
     transparent: true,
     opacity: 0.3,
   });

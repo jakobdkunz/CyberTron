@@ -41,6 +41,8 @@ export interface PortalOptions {
   radius?: number;
   /** Custom expansion distance threshold (default: 30). Higher = expands from further away */
   expansionDistance?: number;
+  /** Expansion animation speed (default: 8). Lower = slower expand/contract animation */
+  expansionSpeed?: number;
 }
 
 /**
@@ -62,8 +64,11 @@ export class Portal {
   readonly radius: number;
   /** Custom expansion distance threshold */
   private expansionDistance: number = EXPANSION_DISTANCE;
-  /** Current render target resolution */
-  private currentResolution: number = PORTAL_RES;
+  /** Expansion animation speed (lerp rate) */
+  private expansionSpeed: number = 8;
+  /** Current render target dimensions */
+  private currentWidth: number = PORTAL_RES;
+  private currentHeight: number = PORTAL_RES;
 
   // Physics
   private borderBody: RAPIER.RigidBody | null = null;
@@ -92,6 +97,7 @@ export class Portal {
   private sparkDensity = 1.0; // 1.0 = full, 0.25 = 25% of particles visible
   private cachedSizes: Float32Array | null = null; // Cache for restoring after LOD
   private particleUpdatesEnabled = true; // Skip CPU particle updates when portal not visible
+  private particlesVisible = true; // Debug toggle for particles
   
   // Fade-in effect when entering through a portal
   private fadeOpacity = 1.0;
@@ -120,18 +126,29 @@ export class Portal {
     this.basePosition = position.clone();
     this.radius = options?.radius ?? DEFAULT_PORTAL_RADIUS;
 
-    // Create render target with 16-bit float precision to avoid banding
+    // Create render target with 16-bit float precision to avoid banding.
+    // 4x MSAA for geometric anti-aliasing. Note: Three.js hardcodes LinearSRGBColorSpace
+    // for render targets, so MSAA resolve averages linear values (making edges slightly
+    // brighter than the sRGB-resolved main framebuffer). The portal shader compensates
+    // by applying FXAA in sRGB space, which re-blends those edges correctly.
     this.renderTarget = new THREE.WebGLRenderTarget(PORTAL_RES, PORTAL_RES, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       type: THREE.HalfFloatType,
+      samples: 4,
     });
 
     // Screen-space shader material with opacity support for fade-in
+    // applyGamma: controls whether shader applies gamma correction
+    // - true: converts linear portal texture to sRGB (for direct-to-screen rendering)
+    // - false: outputs linear values (for post-processing pipeline where dither pass handles gamma)
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         portalTexture: { value: this.renderTarget.texture },
         opacity: { value: 1.0 },
+        applyGamma: { value: true }, // Default matches postProcessing=false default
+        applyFXAA: { value: true },  // FXAA replaces MSAA for anti-aliasing
+        portalResolution: { value: new THREE.Vector2(PORTAL_RES, PORTAL_RES) },
       },
       vertexShader: portalVertexShader,
       fragmentShader: portalFragmentShader,
@@ -212,6 +229,11 @@ export class Portal {
     // Set custom expansion distance
     if (options?.expansionDistance !== undefined) {
       this.expansionDistance = options.expansionDistance;
+    }
+    
+    // Set custom expansion animation speed
+    if (options?.expansionSpeed !== undefined) {
+      this.expansionSpeed = options.expansionSpeed;
     }
   }
 
@@ -580,8 +602,7 @@ export class Portal {
       }
       
       // Smoothly interpolate current scale toward target
-      const lerpSpeed = 8;
-      this.currentScale += (this.targetScale - this.currentScale) * Math.min(1, lerpSpeed * dt);
+      this.currentScale += (this.targetScale - this.currentScale) * Math.min(1, this.expansionSpeed * dt);
       this.applyScale(this.currentScale);
     }
     
@@ -704,7 +725,9 @@ export class Portal {
     const lateralOffset = toPortal.clone().sub(normal.clone().multiplyScalar(toPortal.dot(normal)));
     const lateralDist = lateralOffset.length();
 
-    if (lateralDist > this.radius - 0.1) return null; // Small margin for border
+    // Use scaled radius so hitbox matches visual size during expansion
+    const effectiveRadius = this.radius * this.currentScale;
+    if (lateralDist > effectiveRadius - 0.1) return null; // Small margin for border
 
     return { crossPoint, t };
   }
@@ -874,33 +897,52 @@ export class Portal {
   }
 
   /**
-   * Set render target resolution (for adaptive quality)
-   * Only resizes if the resolution actually changed
+   * Set render target dimensions (for adaptive quality)
+   * Supports rectangular targets for native-res rendering (pixel-perfect, no resampling)
+   * Only resizes if the dimensions actually changed
    */
-  setRenderResolution(resolution: number): void {
-    if (this.currentResolution === resolution) return;
+  setRenderResolution(width: number, height?: number): void {
+    const h = height ?? width; // Square if only one arg
+    if (this.currentWidth === width && this.currentHeight === h) return;
     
-    this.currentResolution = resolution;
+    this.currentWidth = width;
+    this.currentHeight = h;
     
     // Dispose old render target
     this.renderTarget.dispose();
     
-    // Create new render target at new resolution (16-bit float to avoid banding)
-    this.renderTarget = new THREE.WebGLRenderTarget(resolution, resolution, {
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
+    // Native mode (rectangular): use NearestFilter for pixel-perfect 1:1 texel mapping.
+    // Non-native (square): use LinearFilter for smooth upscaling from lower resolution.
+    const isNative = width !== h;
+    const filter = isNative ? THREE.NearestFilter : THREE.LinearFilter;
+    
+    // Create new render target (16-bit float to avoid banding)
+    // 4x MSAA for geometric AA; portal shader's sRGB-space FXAA compensates
+    // for the linear-resolve brightness difference vs main framebuffer
+    this.renderTarget = new THREE.WebGLRenderTarget(width, h, {
+      minFilter: filter,
+      magFilter: filter,
       type: THREE.HalfFloatType,
+      samples: 4,
     });
     
-    // Update material reference
+    // Update material references
     this.material.uniforms.portalTexture.value = this.renderTarget.texture;
+    this.material.uniforms.portalResolution.value.set(width, h);
   }
 
   /**
-   * Get current render resolution
+   * Get current render target height (for resolution display)
    */
   getRenderResolution(): number {
-    return this.currentResolution;
+    return this.currentHeight;
+  }
+
+  /**
+   * Enable/disable FXAA on this portal's display shader
+   */
+  setFXAA(enabled: boolean): void {
+    this.material.uniforms.applyFXAA.value = enabled;
   }
 
   /**
@@ -917,6 +959,33 @@ export class Portal {
    */
   isParticleUpdatesEnabled(): boolean {
     return this.particleUpdatesEnabled;
+  }
+
+  /**
+   * Set particle system visibility (for debug toggle)
+   * @param visible Whether particles should be rendered
+   */
+  setParticlesVisible(visible: boolean): void {
+    this.particlesVisible = visible;
+    if (this.sparkSystem) {
+      this.sparkSystem.visible = visible;
+    }
+  }
+
+  /**
+   * Check if particles should be visible (respects debug toggle)
+   */
+  areParticlesVisible(): boolean {
+    return this.particlesVisible;
+  }
+
+  /**
+   * Set whether the portal shader should apply gamma correction.
+   * - true: converts linear portal texture to sRGB (for direct-to-screen rendering)
+   * - false: outputs linear values (for post-processing pipeline)
+   */
+  setApplyGamma(apply: boolean): void {
+    this.material.uniforms.applyGamma.value = apply;
   }
 
   /**

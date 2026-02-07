@@ -458,6 +458,8 @@ export class GrappleSystem {
   
   private emitBurstSparks(position: THREE.Vector3, direction: THREE.Vector3): void {
     if (!this.burstParticles || !this.burstPositions) return;
+    // Don't emit sparks when particles are disabled
+    if (!this.particlesEnabled) return;
     
     const positions = this.burstPositions;
     
@@ -495,11 +497,13 @@ export class GrappleSystem {
     }
     
     this.burstParticles.geometry.attributes.position.needsUpdate = true;
-    this.burstParticles.visible = true;
+    this.burstParticles.visible = this.particlesEnabled;
   }
   
   private updateBurstSparks(dt: number): void {
     if (!this.burstParticles || !this.burstPositions) return;
+    // Skip simulation entirely when particles are disabled (saves CPU)
+    if (!this.particlesEnabled) return;
     
     const positions = this.burstPositions;
     const sizes = this.burstParticles.geometry.attributes.size.array as Float32Array;
@@ -693,7 +697,7 @@ export class GrappleSystem {
       this.cableGlowMain!.visible = true;
       this.cableMeshPortal!.visible = false;
       this.cableGlowPortal!.visible = false;
-      this.energyParticles!.visible = true;
+      this.energyParticles!.visible = this.particlesEnabled;
       
       return true;
     }
@@ -1448,7 +1452,7 @@ export class GrappleSystem {
       
       // Update energy particles along cable during launch
       this.updateEnergyParticles(launchVisuals.mainPath, launchVisuals.portalPath, dt);
-      this.energyParticles!.visible = true;
+      this.energyParticles!.visible = this.particlesEnabled;
       return;
     }
     
@@ -1529,7 +1533,7 @@ export class GrappleSystem {
     
     // Update energy particles along the cable
     this.updateEnergyParticles(mainPath, portalPath, dt);
-    this.energyParticles!.visible = true;
+    this.energyParticles!.visible = this.particlesEnabled;
     
     this.cableMeshMain!.visible = true;
     this.cableGlowMain!.visible = true;
@@ -1540,6 +1544,8 @@ export class GrappleSystem {
    */
   private updateEnergyParticles(mainPath: THREE.Vector3[], portalPath: THREE.Vector3[], dt: number): void {
     if (!this.energyParticles || !this.energyPositions) return;
+    // Skip simulation entirely when particles are disabled (saves CPU)
+    if (!this.particlesEnabled) return;
     
     const positions = this.energyPositions;
     const sizes = this.energyParticles.geometry.attributes.size.array as Float32Array;
@@ -1644,8 +1650,8 @@ export class GrappleSystem {
     this.energyParticles.geometry.attributes.position.needsUpdate = true;
     this.energyParticles.geometry.attributes.size.needsUpdate = true;
     
-    // Show particles if any are alive, hide when all are dead
-    this.energyParticles.visible = anyAlive;
+    // Show particles if any are alive AND particles are enabled, hide otherwise
+    this.energyParticles.visible = anyAlive && this.particlesEnabled;
   }
   
   /**
@@ -1852,7 +1858,7 @@ export class GrappleSystem {
       this.cableGlowMain!.visible = false;
       this.cableMeshPortal!.visible = true;
       this.cableGlowPortal!.visible = true;
-      this.energyParticles!.visible = true;
+      this.energyParticles!.visible = this.particlesEnabled;
     } else {
       // Grapple doesn't go through this portal - hide everything for this render
       this.cableMeshMain!.visible = false;
@@ -1876,8 +1882,8 @@ export class GrappleSystem {
     // Hide portal cable in main view
     this.cableMeshPortal!.visible = false;
     this.cableGlowPortal!.visible = false;
-    // Show energy particles
-    this.energyParticles!.visible = true;
+    // Show energy particles (if not debug-disabled)
+    this.energyParticles!.visible = this.particlesEnabled;
   }
   
   /**
@@ -2099,5 +2105,26 @@ export class GrappleSystem {
     // Dispose shared materials
     this.cableMaterial.dispose();
     this.glowMaterial.dispose();
+  }
+
+  // Debug toggle for particles
+  private particlesEnabled = true;
+
+  /**
+   * Enable/disable grapple particle effects (for debug performance testing)
+   */
+  setParticlesEnabled(enabled: boolean): void {
+    this.particlesEnabled = enabled;
+    if (!enabled) {
+      if (this.energyParticles) this.energyParticles.visible = false;
+      if (this.burstParticles) this.burstParticles.visible = false;
+    }
+  }
+
+  /**
+   * Check if particles are enabled
+   */
+  areParticlesEnabled(): boolean {
+    return this.particlesEnabled;
   }
 }

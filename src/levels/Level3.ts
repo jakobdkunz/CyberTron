@@ -5,6 +5,7 @@ import { createTronBlock } from './StyleBlocks';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { PerspectiveLineMaterial } from '../rendering/PerspectiveLineMaterial';
 import { PLAYER_HEIGHT, LEVEL_SPACING } from '../types';
 
@@ -16,6 +17,8 @@ import { PLAYER_HEIGHT, LEVEL_SPACING } from '../types';
  */
 export class Level3 extends LevelChunk {
   private lineMaterials: LineMaterial[] = [];
+  private debrisObjects: THREE.Object3D[] = []; // Track debris separately for toggle
+  private debrisVisible = true; // Track debris visibility state for toggle
   
   // Tutorial trigger - Z position (in local coords) where slowdown tutorial shows
   private readonly SLOWDOWN_TUTORIAL_Z = 0; // Halfway point
@@ -32,9 +35,9 @@ export class Level3 extends LevelChunk {
     magentaBright: 0xff66cc,
     magentaDeep: 0xcc2288,
     // Bases
-    darkGreen: 0x0a2a1a,
-    darkMagenta: 0x2a0a1a,
-    darkNeutral: 0x121218,
+    darkGreen: 0x020803,
+    darkMagenta: 0x080204,
+    darkNeutral: 0x030304,
   };
 
   constructor() {
@@ -43,13 +46,60 @@ export class Level3 extends LevelChunk {
 
   unload(scene: THREE.Scene, world: RAPIER.World): void {
     this.lineMaterials = [];
+    this.debrisObjects = [];
     super.unload(scene, world);
   }
 
+  /**
+   * Toggle visibility of floor debris (for performance debugging)
+   */
+  setDebrisVisible(visible: boolean): void {
+    this.debrisVisible = visible;
+    for (const obj of this.debrisObjects) {
+      obj.visible = visible;
+    }
+  }
+
+  /**
+   * Override to respect debris visibility toggle during level culling
+   */
+  setObjectsVisible(visible: boolean): void {
+    for (const obj of this.objects) {
+      // If this is a debris object and debris is hidden, keep it hidden
+      if (this.debrisObjects.includes(obj)) {
+        obj.visible = visible && this.debrisVisible;
+      } else {
+        obj.visible = visible;
+      }
+    }
+  }
+
   onResize(width: number, height: number): void {
+    super.onResize(width, height); // Handle signposts
     for (const mat of this.lineMaterials) {
       mat.resolution.set(width, height);
     }
+  }
+
+  /**
+   * Set minPixelWidthScale for all PerspectiveLineMaterials
+   * Used during portal rendering to scale line thickness appropriately
+   */
+  setMinPixelWidthScale(scale: number): void {
+    super.setMinPixelWidthScale(scale); // Handle signposts
+    for (const mat of this.lineMaterials) {
+      // Check if this is a PerspectiveLineMaterial with the scale uniform
+      if ('minPixelWidthScale' in mat) {
+        (mat as { minPixelWidthScale: number }).minPixelWidthScale = scale;
+      }
+    }
+  }
+
+  /**
+   * Get count of LineMaterials (for debugging)
+   */
+  getLineMaterialCount(): number {
+    return this.lineMaterials.length;
   }
 
   /**
@@ -186,9 +236,6 @@ export class Level3 extends LevelChunk {
     // === CEILING ===
     this.createCeiling(scene, world, levelWidth, levelLength, 30);
 
-    // === LIGHTING ===
-    this.createLighting(scene, levelLength);
-
     // === BROKEN RED CUBES (floor debris) ===
     this.createBrokenFloorDebris(scene, world, pitDepth);
 
@@ -206,11 +253,7 @@ export class Level3 extends LevelChunk {
     const ceilingHeight = 30;
     const wallThickness = 0.5;
     
-    const wallMat = new THREE.MeshStandardMaterial({
-      color: this.colors.darkGreen,
-      metalness: 0.3,
-      roughness: 0.7,
-    });
+    const wallMat = new THREE.MeshBasicMaterial({ color: this.colors.darkGreen });
 
     // Left wall (tagged as non-grappable) - extends from pit bottom to ceiling
     const leftWallGeo = new THREE.BoxGeometry(wallThickness, depth + ceilingHeight, length);
@@ -635,10 +678,8 @@ export class Level3 extends LevelChunk {
     height: number
   ): void {
     const ceilingGeo = new THREE.PlaneGeometry(width, length);
-    const ceilingMat = new THREE.MeshStandardMaterial({
-      color: this.colors.darkGreen, // Match wall color
-      metalness: 0.1,
-      roughness: 0.9,
+    const ceilingMat = new THREE.MeshBasicMaterial({
+      color: this.colors.darkGreen,
       side: THREE.DoubleSide,
     });
     const ceiling = new THREE.Mesh(ceilingGeo, ceilingMat);
@@ -654,41 +695,6 @@ export class Level3 extends LevelChunk {
     const body = world.createRigidBody(ceilingBody);
     world.createCollider(RAPIER.ColliderDesc.cuboid(width / 2, 0.5, length / 2), body);
     this.addBody(body);
-  }
-
-  private createLighting(scene: THREE.Scene, levelLength: number): void {
-    // Green lights on one side (extended for longer level)
-    for (let z = -80; z <= 90; z += 20) {
-      const light = new THREE.PointLight(this.colors.greenPrimary, 0.3, 35);
-      light.position.set(this.origin.x - 15, this.origin.y + 12, this.origin.z + z);
-      scene.add(light);
-      this.objects.push(light);
-    }
-
-    // Magenta lights on the other side (extended for longer level)
-    for (let z = -70; z <= 80; z += 20) {
-      const light = new THREE.PointLight(this.colors.magentaPrimary, 0.25, 35);
-      light.position.set(this.origin.x + 15, this.origin.y + 12, this.origin.z + z);
-      scene.add(light);
-      this.objects.push(light);
-    }
-
-    // Goal light (lime green)
-    const goalLight = new THREE.PointLight(this.colors.greenLime, 0.5, 30);
-    goalLight.position.set(this.origin.x, this.origin.y + 8, this.origin.z - levelLength / 2 + 12);
-    scene.add(goalLight);
-    this.objects.push(goalLight);
-
-    // Dim pit lights (extended for longer level)
-    const pitLight1 = new THREE.PointLight(0x110811, 0.15, 60);
-    pitLight1.position.set(this.origin.x, this.origin.y - 20, this.origin.z + 40);
-    scene.add(pitLight1);
-    this.objects.push(pitLight1);
-
-    const pitLight2 = new THREE.PointLight(0x110811, 0.15, 60);
-    pitLight2.position.set(this.origin.x, this.origin.y - 20, this.origin.z - 40);
-    scene.add(pitLight2);
-    this.objects.push(pitLight2);
   }
 
   /**
@@ -824,74 +830,9 @@ export class Level3 extends LevelChunk {
   }
 
   /**
-   * Create a shattered shard with tron-style edges
-   */
-  private createShatteredShard(
-    position: THREE.Vector3,
-    size: number,
-    edgeColor: number,
-    baseColor: number,
-    geometryType: 'shard' | 'spike' | 'fragment'
-  ): { mesh: THREE.Group; lineMaterials: LineMaterial[] } {
-    const group = new THREE.Group();
-    group.position.copy(position);
-    group.userData.noGrapple = true; // Debris is not grappleable
-    
-    // Create geometry based on type
-    let geometry: THREE.BufferGeometry;
-    switch (geometryType) {
-      case 'spike':
-        geometry = this.createSpikeGeometry(size);
-        break;
-      case 'fragment':
-        geometry = this.createFragmentGeometry(size);
-        break;
-      case 'shard':
-      default:
-        geometry = this.createShardGeometry(size, 1.2 + Math.random() * 0.6);
-        break;
-    }
-    
-    // Base mesh
-    const material = new THREE.MeshStandardMaterial({
-      color: baseColor,
-      metalness: 0.2,
-      roughness: 0.7,
-      flatShading: true,
-    });
-    const mesh = new THREE.Mesh(geometry, material);
-    group.add(mesh);
-    
-    // Edge lines for tron style
-    const edges = new THREE.EdgesGeometry(geometry, 15);
-    const edgePositions = edges.attributes.position.array as Float32Array;
-    
-    const lineGeo = new LineSegmentsGeometry();
-    lineGeo.setPositions(edgePositions);
-    
-    const edgeMat = new PerspectiveLineMaterial({
-      color: edgeColor,
-      worldLinewidth: 0.025,
-      minPixelWidth: 1.0,
-      linewidth: 2,
-      transparent: true,
-      opacity: 1.0,
-      resolution: new THREE.Vector2(window.innerWidth, window.innerHeight),
-      polygonOffset: true,
-      polygonOffsetFactor: -4,
-      polygonOffsetUnits: -4,
-    });
-    
-    const edgeLines = new LineSegments2(lineGeo, edgeMat);
-    edgeLines.computeLineDistances();
-    group.add(edgeLines);
-    
-    return { mesh: group, lineMaterials: [edgeMat] };
-  }
-
-  /**
-   * Create dense field of shattered red debris on the pit floor
-   * Sharp, jagged pieces with tron-style glowing edges
+   * Create dense field of shattered red debris on the pit floor.
+   * All debris is batched by color into merged geometries to minimize draw calls.
+   * ~590 individual shards → 5 merged meshes + 5 merged line segments = 10 draw calls.
    */
   private createBrokenFloorDebris(
     scene: THREE.Scene,
@@ -900,13 +841,13 @@ export class Level3 extends LevelChunk {
   ): void {
     const floorY = -pitDepth + 0.3;
     
-    // Red color palette
+    // Red color palette (5 variants)
     const redColors = [
-      { edge: 0xff2222, base: 0x1a0505 },  // Primary red
-      { edge: 0xff4444, base: 0x1f0808 },  // Bright red
-      { edge: 0xcc1111, base: 0x150404 },  // Deep red
-      { edge: 0xff3333, base: 0x180606 },  // Medium red
-      { edge: 0xee2020, base: 0x120303 },  // Dark red
+      { edge: 0xff2222, base: 0x050101 },  // Primary red
+      { edge: 0xff4444, base: 0x060202 },  // Bright red
+      { edge: 0xcc1111, base: 0x040101 },  // Deep red
+      { edge: 0xff3333, base: 0x050101 },  // Medium red
+      { edge: 0xee2020, base: 0x040101 },  // Dark red
     ];
     
     // Seeded random for consistent placement
@@ -915,115 +856,133 @@ export class Level3 extends LevelChunk {
       return x - Math.floor(x);
     };
     
-    // Generate dense debris field
-    const levelWidth = 50;  // Slightly inside walls
-    const levelLength = 180; // Full pit length
+    // === Accumulate geometry data by color for batching ===
+    const meshGeometries: THREE.BufferGeometry[][] = redColors.map(() => []);
+    const edgeLinePositions: number[][] = redColors.map(() => []);
+    const tempVec = new THREE.Vector3();
+    
+    // Helper: create a shard, transform it, and accumulate into the correct color bucket
+    const accumulateShard = (
+      position: THREE.Vector3,
+      rotation: THREE.Euler,
+      size: number,
+      colorIdx: number,
+      geoType: 'shard' | 'spike' | 'fragment',
+      sharpness?: number
+    ) => {
+      // Create geometry based on type
+      let geometry: THREE.BufferGeometry;
+      switch (geoType) {
+        case 'spike': geometry = this.createSpikeGeometry(size); break;
+        case 'fragment': geometry = this.createFragmentGeometry(size); break;
+        default: geometry = this.createShardGeometry(size, sharpness ?? 1.5); break;
+      }
+      
+      // Build world transform from position + rotation
+      const matrix = new THREE.Matrix4();
+      const quaternion = new THREE.Quaternion().setFromEuler(rotation);
+      matrix.compose(position, quaternion, new THREE.Vector3(1, 1, 1));
+      
+      // Extract edges from UNTRANSFORMED geometry (before we modify it)
+      const edges = new THREE.EdgesGeometry(geometry, 15);
+      const edgePos = edges.attributes.position.array as Float32Array;
+      const bucket = edgeLinePositions[colorIdx];
+      for (let i = 0; i < edgePos.length; i += 3) {
+        tempVec.set(edgePos[i], edgePos[i + 1], edgePos[i + 2]);
+        tempVec.applyMatrix4(matrix);
+        bucket.push(tempVec.x, tempVec.y, tempVec.z);
+      }
+      edges.dispose();
+      
+      // Transform mesh geometry in-place and accumulate
+      geometry.applyMatrix4(matrix);
+      meshGeometries[colorIdx].push(geometry);
+    };
+    
+    // === Generate debris field (same layout/density as before) ===
+    const levelWidth = 50;
+    const levelLength = 180;
     let seed = 42;
     
-    // Large shattered chunks - about 40
+    // Large shattered chunks - 40
     for (let i = 0; i < 40; i++) {
       const x = (seededRandom(seed++) - 0.5) * levelWidth;
       const z = (seededRandom(seed++) - 0.5) * levelLength;
       const size = 1.5 + seededRandom(seed++) * 2.0;
       const colorIdx = Math.floor(seededRandom(seed++) * redColors.length);
-      const color = redColors[colorIdx];
       const geoType = ['shard', 'spike', 'fragment'][Math.floor(seededRandom(seed++) * 3)] as 'shard' | 'spike' | 'fragment';
+      const sharpness = 1.2 + seededRandom(seed++) * 0.6;
       
-      const shard = this.createShatteredShard(
+      accumulateShard(
         new THREE.Vector3(x, floorY + size * 0.3, z).add(this.origin),
-        size,
-        color.edge,
-        color.base,
-        geoType
+        new THREE.Euler(
+          (seededRandom(seed++) - 0.5) * 1.0,
+          seededRandom(seed++) * Math.PI * 2,
+          (seededRandom(seed++) - 0.5) * 0.8
+        ),
+        size, colorIdx, geoType, sharpness
       );
-      
-      shard.mesh.rotation.x = (seededRandom(seed++) - 0.5) * 1.0;
-      shard.mesh.rotation.y = seededRandom(seed++) * Math.PI * 2;
-      shard.mesh.rotation.z = (seededRandom(seed++) - 0.5) * 0.8;
-      
-      scene.add(shard.mesh);
-      this.objects.push(shard.mesh);
-      this.lineMaterials.push(...shard.lineMaterials);
     }
     
-    // Medium shards - about 80
+    // Medium shards - 80
     for (let i = 0; i < 80; i++) {
       const x = (seededRandom(seed++) - 0.5) * levelWidth;
       const z = (seededRandom(seed++) - 0.5) * levelLength;
       const size = 0.8 + seededRandom(seed++) * 1.0;
       const colorIdx = Math.floor(seededRandom(seed++) * redColors.length);
-      const color = redColors[colorIdx];
       const geoType = ['shard', 'spike', 'fragment'][Math.floor(seededRandom(seed++) * 3)] as 'shard' | 'spike' | 'fragment';
+      const sharpness = 1.2 + seededRandom(seed++) * 0.6;
       
-      const shard = this.createShatteredShard(
+      accumulateShard(
         new THREE.Vector3(x, floorY + size * 0.2, z).add(this.origin),
-        size,
-        color.edge,
-        color.base,
-        geoType
+        new THREE.Euler(
+          (seededRandom(seed++) - 0.5) * 1.2,
+          seededRandom(seed++) * Math.PI * 2,
+          (seededRandom(seed++) - 0.5) * 1.0
+        ),
+        size, colorIdx, geoType, sharpness
       );
-      
-      shard.mesh.rotation.x = (seededRandom(seed++) - 0.5) * 1.2;
-      shard.mesh.rotation.y = seededRandom(seed++) * Math.PI * 2;
-      shard.mesh.rotation.z = (seededRandom(seed++) - 0.5) * 1.0;
-      
-      scene.add(shard.mesh);
-      this.objects.push(shard.mesh);
-      this.lineMaterials.push(...shard.lineMaterials);
     }
     
-    // Small sharp fragments - about 120
+    // Small sharp fragments - 120
     for (let i = 0; i < 120; i++) {
       const x = (seededRandom(seed++) - 0.5) * levelWidth;
       const z = (seededRandom(seed++) - 0.5) * levelLength;
       const size = 0.3 + seededRandom(seed++) * 0.5;
       const colorIdx = Math.floor(seededRandom(seed++) * redColors.length);
-      const color = redColors[colorIdx];
       const geoType = ['shard', 'spike'][Math.floor(seededRandom(seed++) * 2)] as 'shard' | 'spike';
+      const sharpness = 1.2 + seededRandom(seed++) * 0.6;
       
-      const shard = this.createShatteredShard(
+      accumulateShard(
         new THREE.Vector3(x, floorY + size * 0.15, z).add(this.origin),
-        size,
-        color.edge,
-        color.base,
-        geoType
+        new THREE.Euler(
+          (seededRandom(seed++) - 0.5) * 1.5,
+          seededRandom(seed++) * Math.PI * 2,
+          (seededRandom(seed++) - 0.5) * 1.2
+        ),
+        size, colorIdx, geoType, sharpness
       );
-      
-      shard.mesh.rotation.x = (seededRandom(seed++) - 0.5) * 1.5;
-      shard.mesh.rotation.y = seededRandom(seed++) * Math.PI * 2;
-      shard.mesh.rotation.z = (seededRandom(seed++) - 0.5) * 1.2;
-      
-      scene.add(shard.mesh);
-      this.objects.push(shard.mesh);
-      this.lineMaterials.push(...shard.lineMaterials);
     }
     
-    // Tiny needle-like spikes - about 150
+    // Tiny needle-like spikes - 150
     for (let i = 0; i < 150; i++) {
       const x = (seededRandom(seed++) - 0.5) * levelWidth;
       const z = (seededRandom(seed++) - 0.5) * levelLength;
       const size = 0.15 + seededRandom(seed++) * 0.25;
       const colorIdx = Math.floor(seededRandom(seed++) * redColors.length);
-      const color = redColors[colorIdx];
       
-      const shard = this.createShatteredShard(
+      accumulateShard(
         new THREE.Vector3(x, floorY + size * 0.1, z).add(this.origin),
-        size,
-        color.edge,
-        color.base,
-        'spike'
+        new THREE.Euler(
+          (seededRandom(seed++) - 0.5) * 0.6,
+          seededRandom(seed++) * Math.PI * 2,
+          (seededRandom(seed++) - 0.5) * 0.6
+        ),
+        size, colorIdx, 'spike'
       );
-      
-      shard.mesh.rotation.x = (seededRandom(seed++) - 0.5) * 0.6;
-      shard.mesh.rotation.y = seededRandom(seed++) * Math.PI * 2;
-      shard.mesh.rotation.z = (seededRandom(seed++) - 0.5) * 0.6;
-      
-      scene.add(shard.mesh);
-      this.objects.push(shard.mesh);
-      this.lineMaterials.push(...shard.lineMaterials);
     }
     
-    // Add some larger "impact" clusters - denser debris in specific spots
+    // Impact clusters - 8 clusters × 25 pieces
     const impactPoints = [
       { x: -8, z: 40 },
       { x: 12, z: 10 },
@@ -1036,7 +995,6 @@ export class Level3 extends LevelChunk {
     ];
     
     for (const impact of impactPoints) {
-      // Create a cluster of debris around each impact point
       for (let i = 0; i < 25; i++) {
         const angle = seededRandom(seed++) * Math.PI * 2;
         const dist = seededRandom(seed++) * 6;
@@ -1044,26 +1002,67 @@ export class Level3 extends LevelChunk {
         const z = impact.z + Math.sin(angle) * dist;
         const size = 0.2 + seededRandom(seed++) * 0.8;
         const colorIdx = Math.floor(seededRandom(seed++) * redColors.length);
-        const color = redColors[colorIdx];
         const geoType = ['shard', 'spike', 'fragment'][Math.floor(seededRandom(seed++) * 3)] as 'shard' | 'spike' | 'fragment';
+        const sharpness = 1.2 + seededRandom(seed++) * 0.6;
         
-        const shard = this.createShatteredShard(
-          new THREE.Vector3(x, floorY + size * 0.2, z).add(this.origin),
-          size,
-          color.edge,
-          color.base,
-          geoType
-        );
-        
-        // Tilt away from center of impact
         const tiltAngle = Math.atan2(z - impact.z, x - impact.x);
-        shard.mesh.rotation.x = (seededRandom(seed++) - 0.3) * 0.8;
-        shard.mesh.rotation.y = tiltAngle + (seededRandom(seed++) - 0.5) * 1.0;
-        shard.mesh.rotation.z = (seededRandom(seed++) - 0.5) * 0.6;
+        accumulateShard(
+          new THREE.Vector3(x, floorY + size * 0.2, z).add(this.origin),
+          new THREE.Euler(
+            (seededRandom(seed++) - 0.3) * 0.8,
+            tiltAngle + (seededRandom(seed++) - 0.5) * 1.0,
+            (seededRandom(seed++) - 0.5) * 0.6
+          ),
+          size, colorIdx, geoType, sharpness
+        );
+      }
+    }
+    
+    // === Merge and create scene objects per color (5 meshes + 5 line segments = 10 draw calls) ===
+    for (let c = 0; c < redColors.length; c++) {
+      if (meshGeometries[c].length === 0) continue;
+      
+      const color = redColors[c];
+      
+      // Merge all mesh geometries for this color
+      const mergedGeo = mergeGeometries(meshGeometries[c]);
+      if (mergedGeo) {
+        const material = new THREE.MeshBasicMaterial({ color: color.base });
+        const mesh = new THREE.Mesh(mergedGeo, material);
+        mesh.userData.noGrapple = true;
+        scene.add(mesh);
+        this.objects.push(mesh);
+        this.debrisObjects.push(mesh);
         
-        scene.add(shard.mesh);
-        this.objects.push(shard.mesh);
-        this.lineMaterials.push(...shard.lineMaterials);
+        // Dispose individual geometries (data is now in the merged geometry)
+        for (const geo of meshGeometries[c]) geo.dispose();
+      }
+      
+      // Merge all edge line positions for this color
+      if (edgeLinePositions[c].length > 0) {
+        const lineGeo = new LineSegmentsGeometry();
+        lineGeo.setPositions(edgeLinePositions[c]);
+        
+        const edgeMat = new PerspectiveLineMaterial({
+          color: color.edge,
+          worldLinewidth: 0.025,
+          minPixelWidth: 1.0,
+          linewidth: 2,
+          transparent: true,
+          opacity: 1.0,
+          resolution: new THREE.Vector2(window.innerWidth, window.innerHeight),
+          polygonOffset: true,
+          polygonOffsetFactor: -4,
+          polygonOffsetUnits: -4,
+        });
+        
+        const edgeLines = new LineSegments2(lineGeo, edgeMat);
+        edgeLines.computeLineDistances();
+        edgeLines.userData.noGrapple = true;
+        scene.add(edgeLines);
+        this.objects.push(edgeLines);
+        this.debrisObjects.push(edgeLines);
+        this.lineMaterials.push(edgeMat);
       }
     }
   }

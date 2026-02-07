@@ -8,6 +8,8 @@ const RES_LOW = 256;      // 6+ portals
 
 // Callback type for updating line material resolutions
 type ResolutionUpdateCallback = (width: number, height: number) => void;
+// Callback type for updating minPixelWidthScale on PerspectiveLineMaterials
+type ScaleUpdateCallback = (scale: number) => void;
 
 /**
  * PortalRenderer - Handles rendering portal views to render targets
@@ -21,6 +23,8 @@ export class PortalRenderer {
   
   // Callback to update LineMaterial resolutions for portal renders
   private onResolutionChange: ResolutionUpdateCallback | null = null;
+  // Callback to update minPixelWidthScale for PerspectiveLineMaterials during portal renders
+  private onMinPixelWidthScaleChange: ScaleUpdateCallback | null = null;
   private screenResolution = { width: window.innerWidth, height: window.innerHeight };
   
   // Max resolution cap (for quality settings)
@@ -44,6 +48,14 @@ export class PortalRenderer {
    */
   setResolutionUpdateCallback(callback: ResolutionUpdateCallback): void {
     this.onResolutionChange = callback;
+  }
+
+  /**
+   * Set callback for updating minPixelWidthScale during portal renders
+   * This ensures minimum line width scales properly when portal textures are stretched
+   */
+  setMinPixelWidthScaleCallback(callback: ScaleUpdateCallback): void {
+    this.onMinPixelWidthScaleChange = callback;
   }
 
   /**
@@ -78,10 +90,21 @@ export class PortalRenderer {
   }
 
   /**
+   * Check if native resolution mode is active (-1 = native)
+   */
+  isNativeResolution(): boolean {
+    return this.maxResolution === -1;
+  }
+
+  /**
    * Get appropriate resolution based on number of visible portals
    * Respects the max resolution cap from quality settings
+   * Returns -1 for native resolution mode
    */
   private getAdaptiveResolution(visibleCount: number): number {
+    // Native mode: use screen dimensions directly
+    if (this.maxResolution === -1) return -1;
+    
     let res: number;
     if (visibleCount <= 2) res = RES_HIGH;
     else if (visibleCount <= 5) res = RES_MEDIUM;
@@ -107,7 +130,12 @@ export class PortalRenderer {
 
     // Apply resolution if specified
     if (resolution !== undefined) {
-      portal.setRenderResolution(resolution);
+      if (resolution === -1) {
+        // Native mode: rectangular render target matching screen dimensions
+        portal.setRenderResolution(this.screenResolution.width, this.screenResolution.height);
+      } else {
+        portal.setRenderResolution(resolution);
+      }
     }
 
     const dest = portal.destination;
@@ -177,11 +205,11 @@ export class PortalRenderer {
     // Set up portal visibility for this render
     for (const p of allPortalsList) {
       if (p === portal) {
-        // Source portal: hidden, but sparks visible for self-viewing
+        // Source portal: hidden, but sparks visible for self-viewing (if not debug-disabled)
         p.mesh.visible = false;
         p.border.visible = false;
         const sparks = p.getSparkSystem();
-        if (sparks) sparks.visible = true;
+        if (sparks) sparks.visible = p.areParticlesVisible();
       } else if (p === dest) {
         // Destination portal: completely hidden (camera is at this position)
         p.mesh.visible = false;
@@ -189,14 +217,14 @@ export class PortalRenderer {
         const sparks = p.getSparkSystem();
         if (sparks) sparks.visible = false;
       } else {
-        // Other portals: show particles only (no mesh, no ring)
+        // Other portals: show particles only if depth 0 AND not debug-disabled
         // NOTE: Nested portal textures disabled due to screen-space UV glitches
         // To re-enable rings: set p.border.visible = true
         // To re-enable textures: set p.mesh.visible = (depth === 0)
         p.mesh.visible = false;
         p.border.visible = false;
         const sparks = p.getSparkSystem();
-        if (sparks) sparks.visible = (depth === 0);
+        if (sparks) sparks.visible = (depth === 0) && p.areParticlesVisible();
       }
     }
 
@@ -214,7 +242,8 @@ export class PortalRenderer {
       p.mesh.visible = true;
       p.border.visible = false;
       const sparks = p.getSparkSystem();
-      if (sparks) sparks.visible = true;
+      // Respect the debug toggle - only restore visibility if particles are enabled
+      if (sparks) sparks.visible = p.areParticlesVisible();
     }
 
     // Restore objects excluded from the destination portal's view
@@ -317,9 +346,29 @@ export class PortalRenderer {
     }
     */
 
-    // Update line material resolutions to match portal render target
-    if (this.onResolutionChange && visiblePortals.length > 0) {
-      this.onResolutionChange(resolution, resolution);
+    // Update line material resolutions and scale to match portal render target
+    if (visiblePortals.length > 0) {
+      if (resolution === -1) {
+        // Native mode: render target matches screen exactly.
+        // No resolution or scale adjustments needed - everything is 1:1.
+        // (onResolutionChange / onMinPixelWidthScaleChange left at main-camera values)
+      } else {
+        if (this.onResolutionChange) {
+          // The portal render target is square, but the camera uses the main camera's
+          // aspect ratio. LineMaterial computes perpendicular directions using
+          // resolution.x/resolution.y as the aspect ratio. We must pass an aspect-correct
+          // resolution so the perpendicular calculation matches the camera's projection.
+          // Otherwise lines appear thicker because the aspect correction is wrong.
+          const resX = resolution * this.mainCamera.aspect;
+          this.onResolutionChange(resX, resolution);
+        }
+        // Scale minPixelWidth so lines have consistent screen-space thickness
+        // when the portal texture is stretched to display size
+        if (this.onMinPixelWidthScaleChange) {
+          const scale = resolution / this.screenResolution.height;
+          this.onMinPixelWidthScaleChange(scale);
+        }
+      }
     }
 
     // PASS 2: Re-render portals visible to main camera at depth 0
@@ -332,9 +381,14 @@ export class PortalRenderer {
       this.renderPortal(portal, scene, resolution, portals, 0);
     }
     
-    // Restore resolution for main scene render
-    if (this.onResolutionChange && visiblePortals.length > 0) {
-      this.onResolutionChange(this.screenResolution.width, this.screenResolution.height);
+    // Restore resolution and scale for main scene render
+    if (visiblePortals.length > 0) {
+      if (this.onResolutionChange) {
+        this.onResolutionChange(this.screenResolution.width, this.screenResolution.height);
+      }
+      if (this.onMinPixelWidthScaleChange) {
+        this.onMinPixelWidthScaleChange(1.0);
+      }
     }
     
     // Call completion hook

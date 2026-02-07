@@ -14,6 +14,7 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 export class PerspectiveLineMaterial extends LineMaterial {
   private _worldLinewidth: number;
   private _minPixelWidth: number;
+  private _minPixelWidthScale: number;
 
   constructor(parameters?: ConstructorParameters<typeof LineMaterial>[0] & {
     worldLinewidth?: number;
@@ -36,10 +37,12 @@ export class PerspectiveLineMaterial extends LineMaterial {
     
     this._worldLinewidth = worldLinewidth;
     this._minPixelWidth = minPixelWidth;
+    this._minPixelWidthScale = 1.0; // Scale factor for portal rendering (portalRes/screenRes)
     
     // Add custom uniforms
     this.uniforms.worldLinewidth = { value: worldLinewidth };
     this.uniforms.minPixelWidth = { value: minPixelWidth };
+    this.uniforms.minPixelWidthScale = { value: 1.0 };
     
     // Custom cache key ensures our shader modifications are included in cache lookup
     // Include clipping state since it affects shader compilation
@@ -50,13 +53,15 @@ export class PerspectiveLineMaterial extends LineMaterial {
       // Add our custom uniforms to the shader
       shader.uniforms.worldLinewidth = this.uniforms.worldLinewidth;
       shader.uniforms.minPixelWidth = this.uniforms.minPixelWidth;
+      shader.uniforms.minPixelWidthScale = this.uniforms.minPixelWidthScale;
       
       // Add uniform declarations to vertex shader
       shader.vertexShader = shader.vertexShader.replace(
         'uniform float linewidth;',
         `uniform float linewidth;
 uniform float worldLinewidth;
-uniform float minPixelWidth;`
+uniform float minPixelWidth;
+uniform float minPixelWidthScale;`
       );
       
       // Replace the offset calculation in the non-WORLD_UNITS branch
@@ -85,9 +90,13 @@ uniform float minPixelWidth;`
 				// Calculate perspective width
 				float perspectivePixelWidth = worldLinewidth * resolution.y * projectionMatrix[1][1] / (2.0 * max(cameraZ, 0.1));
 				
-				// Use higher minimum (1.5px) to reduce aliasing on axis-aligned lines
-				// 1px lines have severe stair-stepping artifacts, especially on horizontal/vertical lines
-				float finalPixelWidth = max(perspectivePixelWidth, minPixelWidth * 1.5);
+				// Minimum pixel width prevents lines from disappearing at distance.
+				// Set to 1.0px (not higher) - MSAA on the main framebuffer and
+				// FXAA on portal textures handle anti-aliasing of thin lines.
+				// Scale minPixelWidth for portal renders: when rendering to lower-res targets,
+				// we want smaller minimum so lines stay same thickness when texture is stretched
+				float scaledMinPixel = minPixelWidth * minPixelWidthScale;
+				float finalPixelWidth = max(perspectivePixelWidth, scaledMinPixel);
 				
 				// Apply the calculated width
 				offset *= finalPixelWidth;
@@ -156,6 +165,15 @@ void main() {`
   set minPixelWidth(value: number) {
     this._minPixelWidth = value;
     this.uniforms.minPixelWidth.value = value;
+  }
+
+  get minPixelWidthScale(): number {
+    return this._minPixelWidthScale;
+  }
+
+  set minPixelWidthScale(value: number) {
+    this._minPixelWidthScale = value;
+    this.uniforms.minPixelWidthScale.value = value;
   }
 }
 

@@ -17,7 +17,7 @@ export class Level1 extends LevelChunk {
   protected build(scene: THREE.Scene, world: RAPIER.World): void {
     // Hallway dimensions
     const hallwayWidth = 12;
-    const hallwayLength = 60;
+    const hallwayLength = 120;
     const hallwayHeight = 8;
     
     // Color palette - gradient from bright to dark
@@ -45,13 +45,13 @@ export class Level1 extends LevelChunk {
     const frontZ = -hallwayLength / 2 + 3;
     const mainPortalRadius = 3.5;
 
-    // Level 2 portal (cyan - Tron Grid Arena) - large and prominent
+    // Level 2 portal (cyan - Tron Grid Arena) - large and prominent, slow dramatic expansion
     this.addPortal(
       scene, world,
       new THREE.Vector3(0, mainPortalRadius, frontZ),
       new THREE.Euler(0, 0, 0),
       0x00d4ff,
-      { destinationLevelId: 2, radius: mainPortalRadius }
+      { destinationLevelId: 2, radius: mainPortalRadius, expansionSpeed: 2 }
     );
 
     // === DEV PORTALS (behind player, in bright area) ===
@@ -87,58 +87,44 @@ export class Level1 extends LevelChunk {
     this.createGradientLighting(scene, hallwayLength, hallwayHeight);
   }
 
+  /** Subdivisions along the gradient axis for vertex-colored surfaces */
+  private static readonly GRAD_SEGS = 30;
+
   /**
-   * Create a gradient shader material for surfaces
+   * Apply a smoothstep vertex-color gradient along a local geometry axis.
+   * Uses MeshBasicMaterial-compatible vertex colors, which participate in
+   * Three.js color management (correct sRGB output for both screen and portals).
    */
-  private createGradientMaterial(
-    brightColor: THREE.Color,
-    darkColor: THREE.Color,
-    hallwayLength: number,
-    vertical: boolean = false
-  ): THREE.ShaderMaterial {
-    return new THREE.ShaderMaterial({
-      uniforms: {
-        colorBright: { value: brightColor },
-        colorDark: { value: darkColor },
-        hallwayLength: { value: hallwayLength },
-      },
-      vertexShader: `
-        varying vec3 vWorldPosition;
-        void main() {
-          vec4 worldPos = modelMatrix * vec4(position, 1.0);
-          vWorldPosition = worldPos.xyz;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: vertical ? `
-        uniform vec3 colorBright;
-        uniform vec3 colorDark;
-        uniform float hallwayLength;
-        varying vec3 vWorldPosition;
-        void main() {
-          // Gradient based on Z position (bright at +Z, dark at -Z)
-          float t = (vWorldPosition.z + hallwayLength * 0.5) / hallwayLength;
-          t = clamp(t, 0.0, 1.0);
-          // Use smoothstep for nicer falloff
-          t = smoothstep(0.0, 1.0, t);
-          vec3 color = mix(colorDark, colorBright, t);
-          gl_FragColor = vec4(color, 1.0);
-        }
-      ` : `
-        uniform vec3 colorBright;
-        uniform vec3 colorDark;
-        uniform float hallwayLength;
-        varying vec3 vWorldPosition;
-        void main() {
-          float t = (vWorldPosition.z + hallwayLength * 0.5) / hallwayLength;
-          t = clamp(t, 0.0, 1.0);
-          t = smoothstep(0.0, 1.0, t);
-          vec3 color = mix(colorDark, colorBright, t);
-          gl_FragColor = vec4(color, 1.0);
-        }
-      `,
-      side: THREE.DoubleSide,
-    });
+  private applyVertexGradient(
+    geo: THREE.BufferGeometry,
+    localAxis: number,
+    axisLen: number,
+    bright: THREE.Color,
+    dark: THREE.Color,
+    invert = false,
+    smoothMin = 0,
+    smoothMax = 1
+  ): void {
+    const pos = geo.attributes.position;
+    const n = pos.count;
+    const colors = new Float32Array(n * 3);
+    const tmp = new THREE.Color();
+
+    for (let i = 0; i < n; i++) {
+      const c = localAxis === 0 ? pos.getX(i) : localAxis === 1 ? pos.getY(i) : pos.getZ(i);
+      let t = (c + axisLen / 2) / axisLen;
+      t = Math.max(0, Math.min(1, t));
+      let s = Math.max(0, Math.min(1, (t - smoothMin) / (smoothMax - smoothMin)));
+      s = s * s * (3 - 2 * s); // smoothstep
+      if (invert) s = 1 - s;
+
+      tmp.copy(dark).lerp(bright, s);
+      colors[i * 3] = tmp.r;
+      colors[i * 3 + 1] = tmp.g;
+      colors[i * 3 + 2] = tmp.b;
+    }
+
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   }
 
   /**
@@ -152,9 +138,12 @@ export class Level1 extends LevelChunk {
     brightColor: THREE.Color,
     darkColor: THREE.Color
   ): void {
-    // Main floor surface with gradient
-    const floorGeo = new THREE.PlaneGeometry(width, length);
-    const floorMat = this.createGradientMaterial(brightColor, darkColor, length);
+    // Main floor surface with vertex-color gradient
+    // Local Y → world -Z after rotation, so invert the gradient
+    const segs = Level1.GRAD_SEGS;
+    const floorGeo = new THREE.PlaneGeometry(width, length, 1, segs);
+    this.applyVertexGradient(floorGeo, 1, length, brightColor, darkColor, true);
+    const floorMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
     const floor = new THREE.Mesh(floorGeo, floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.position.copy(this.origin);
@@ -162,8 +151,9 @@ export class Level1 extends LevelChunk {
 
     // Tile grid lines (visible in bright area, fade to invisible in dark)
     const tileSize = 2;
+
+    // Z-direction lines (one per Z position, full width)
     for (let z = -length / 2; z <= length / 2; z += tileSize) {
-      // Calculate opacity based on position (bright end = visible, dark end = invisible)
       const t = (z + length / 2) / length;
       const opacity = Math.max(0.05, t * 0.4);
       
@@ -181,39 +171,27 @@ export class Level1 extends LevelChunk {
       this.objects.push(line);
     }
     
+    // X-direction lines (segmented for gradient opacity without custom shaders)
+    const xSegments = 6;
+    const segLength = length / xSegments;
     for (let x = -width / 2; x <= width / 2; x += tileSize) {
-      // Gradient line material
-      const lineMat = new THREE.ShaderMaterial({
-        uniforms: {
-          hallwayLength: { value: length },
-        },
-        vertexShader: `
-          varying vec3 vWorldPosition;
-          void main() {
-            vec4 worldPos = modelMatrix * vec4(position, 1.0);
-            vWorldPosition = worldPos.xyz;
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          }
-        `,
-        fragmentShader: `
-          uniform float hallwayLength;
-          varying vec3 vWorldPosition;
-          void main() {
-            float t = (vWorldPosition.z + hallwayLength * 0.5) / hallwayLength;
-            t = clamp(t, 0.0, 1.0);
-            float opacity = max(0.05, t * 0.4);
-            gl_FragColor = vec4(0.375, 0.375, 0.34, opacity);
-          }
-        `,
-        transparent: true,
-      });
-      
-      const lineGeo = new THREE.PlaneGeometry(0.05, length);
-      const line = new THREE.Mesh(lineGeo, lineMat);
-      line.rotation.x = -Math.PI / 2;
-      line.position.set(this.origin.x + x, this.origin.y + 0.002, this.origin.z);
-      scene.add(line);
-      this.objects.push(line);
+      for (let s = 0; s < xSegments; s++) {
+        const segZ = -length / 2 + segLength * (s + 0.5);
+        const t = (segZ + length / 2) / length;
+        const opacity = Math.max(0.05, t * 0.4);
+
+        const lineMat = new THREE.MeshBasicMaterial({
+          color: 0x606058,
+          transparent: true,
+          opacity,
+        });
+        const lineGeo = new THREE.PlaneGeometry(0.05, segLength);
+        const line = new THREE.Mesh(lineGeo, lineMat);
+        line.rotation.x = -Math.PI / 2;
+        line.position.set(this.origin.x + x, this.origin.y + 0.002, this.origin.z + segZ);
+        scene.add(line);
+        this.objects.push(line);
+      }
     }
 
     // Physics floor
@@ -235,9 +213,12 @@ export class Level1 extends LevelChunk {
     brightColor: THREE.Color,
     darkColor: THREE.Color
   ): void {
-    // Main ceiling surface with gradient
-    const ceilingGeo = new THREE.PlaneGeometry(width, length);
-    const ceilingMat = this.createGradientMaterial(brightColor, darkColor, length);
+    // Main ceiling surface with vertex-color gradient
+    // Local Y → world Z after rotation (no inversion needed)
+    const segs = Level1.GRAD_SEGS;
+    const ceilingGeo = new THREE.PlaneGeometry(width, length, 1, segs);
+    this.applyVertexGradient(ceilingGeo, 1, length, brightColor, darkColor);
+    const ceilingMat = new THREE.MeshBasicMaterial({ vertexColors: true });
     const ceiling = new THREE.Mesh(ceilingGeo, ceilingMat);
     ceiling.rotation.x = Math.PI / 2;
     ceiling.position.set(this.origin.x, this.origin.y + height, this.origin.z);
@@ -305,15 +286,16 @@ export class Level1 extends LevelChunk {
     darkColor: THREE.Color,
     trimColor: number
   ): void {
-    const wallMat = this.createGradientMaterial(brightColor, darkColor, length, true);
-    
-    // Baseboard dimensions
+    const segs = Level1.GRAD_SEGS;
     const baseboardHeight = 0.3;
     const trimDepth = 0.08;
 
     // === LEFT WALL ===
-    const leftWallGeo = new THREE.PlaneGeometry(length, height);
-    const leftWall = new THREE.Mesh(leftWallGeo, wallMat);
+    // Local X → world -Z after +PI/2 Y rotation, so invert
+    const leftWallGeo = new THREE.PlaneGeometry(length, height, segs, 1);
+    this.applyVertexGradient(leftWallGeo, 0, length, brightColor, darkColor, true);
+    const leftWallMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+    const leftWall = new THREE.Mesh(leftWallGeo, leftWallMat);
     leftWall.rotation.y = Math.PI / 2;
     leftWall.position.set(this.origin.x - width / 2, this.origin.y + height / 2, this.origin.z);
     scene.add(leftWall);
@@ -330,8 +312,11 @@ export class Level1 extends LevelChunk {
     this.addBody(leftBody);
 
     // === RIGHT WALL ===
-    const rightWallGeo = new THREE.PlaneGeometry(length, height);
-    const rightWall = new THREE.Mesh(rightWallGeo, wallMat.clone());
+    // Local X → world Z after -PI/2 Y rotation (no inversion)
+    const rightWallGeo = new THREE.PlaneGeometry(length, height, segs, 1);
+    this.applyVertexGradient(rightWallGeo, 0, length, brightColor, darkColor);
+    const rightWallMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+    const rightWall = new THREE.Mesh(rightWallGeo, rightWallMat);
     rightWall.rotation.y = -Math.PI / 2;
     rightWall.position.set(this.origin.x + width / 2, this.origin.y + height / 2, this.origin.z);
     scene.add(rightWall);
@@ -359,34 +344,14 @@ export class Level1 extends LevelChunk {
     depth: number,
     color: number
   ): void {
-    const baseGeo = new THREE.BoxGeometry(depth, height, length);
-    const baseMat = new THREE.ShaderMaterial({
-      uniforms: {
-        baseColor: { value: new THREE.Color(color) },
-        hallwayLength: { value: length },
-      },
-      vertexShader: `
-        varying vec3 vWorldPosition;
-        void main() {
-          vec4 worldPos = modelMatrix * vec4(position, 1.0);
-          vWorldPosition = worldPos.xyz;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 baseColor;
-        uniform float hallwayLength;
-        varying vec3 vWorldPosition;
-        void main() {
-          float t = (vWorldPosition.z + hallwayLength * 0.5) / hallwayLength;
-          t = clamp(t, 0.0, 1.0);
-          // Fade to darker version in dark area
-          vec3 darkColor = baseColor * 0.1;
-          vec3 color = mix(darkColor, baseColor, smoothstep(0.0, 0.6, t));
-          gl_FragColor = vec4(color, 1.0);
-        }
-      `,
-    });
+    // Box local Z maps directly to world Z (no rotation, no inversion)
+    // Original used smoothstep(0.0, 0.6, t) - transition completes at 60% of hallway
+    const segs = Level1.GRAD_SEGS;
+    const baseGeo = new THREE.BoxGeometry(depth, height, length, 1, 1, segs);
+    const baseBright = new THREE.Color(color);
+    const baseDark = new THREE.Color(color).multiplyScalar(0.1);
+    this.applyVertexGradient(baseGeo, 2, length, baseBright, baseDark, false, 0, 0.6);
+    const baseMat = new THREE.MeshBasicMaterial({ vertexColors: true });
     
     const base = new THREE.Mesh(baseGeo, baseMat);
     base.position.set(this.origin.x + xPos, this.origin.y + height / 2, this.origin.z);

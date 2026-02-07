@@ -42,9 +42,31 @@ export class Level2 extends LevelChunk {
    * Update line material resolution (call on window resize)
    */
   onResize(width: number, height: number): void {
+    super.onResize(width, height); // Handle signposts
     for (const mat of this.lineMaterials) {
       mat.resolution.set(width, height);
     }
+  }
+
+  /**
+   * Set minPixelWidthScale for all PerspectiveLineMaterials
+   * Used during portal rendering to scale line thickness appropriately
+   */
+  setMinPixelWidthScale(scale: number): void {
+    super.setMinPixelWidthScale(scale); // Handle signposts
+    for (const mat of this.lineMaterials) {
+      // Check if this is a PerspectiveLineMaterial with the scale uniform
+      if ('minPixelWidthScale' in mat) {
+        (mat as { minPixelWidthScale: number }).minPixelWidthScale = scale;
+      }
+    }
+  }
+
+  /**
+   * Get count of LineMaterials (for debugging)
+   */
+  getLineMaterialCount(): number {
+    return this.lineMaterials.length;
   }
 
   /**
@@ -87,8 +109,8 @@ export class Level2 extends LevelChunk {
     // Colors from the Tron image
     const cyanGlow = 0x00d4ff;
     const yellowOrange = 0xffaa00;
-    const darkTeal = 0x0a1a2a;
-    const deepNavy = 0x051525;
+    const darkTeal = 0x020608;
+    const deepNavy = 0x010406;
 
     // === FLOOR ===
     this.createTronFloor(scene, world, roomWidth, roomDepth, cyanGlow, deepNavy);
@@ -116,9 +138,6 @@ export class Level2 extends LevelChunk {
       cyanGlow,
       { destinationLevelId: 1, radius: mainPortalRadius }
     );
-
-    // === AMBIENT LIGHTING ===
-    this.createAmbientLighting(scene, cyanGlow, yellowOrange);
 
     // === EXIT PORTAL to Level 3 (Grapple Tutorial) ===
     // Positioned at the far end of the arena
@@ -154,15 +173,10 @@ export class Level2 extends LevelChunk {
   ): void {
     // Base floor with physics
     const floorGeo = new THREE.PlaneGeometry(width, depth);
-    const floorMat = new THREE.MeshStandardMaterial({
-      color: baseColor,
-      metalness: 0.3,
-      roughness: 0.8,
-    });
+    const floorMat = new THREE.MeshBasicMaterial({ color: baseColor });
     const floor = new THREE.Mesh(floorGeo, floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.position.copy(this.origin);
-    floor.receiveShadow = true;
     this.addMesh(scene, floor);
 
     // Physics floor
@@ -236,10 +250,8 @@ export class Level2 extends LevelChunk {
   ): void {
     // Ceiling plane
     const ceilingGeo = new THREE.PlaneGeometry(width, depth);
-    const ceilingMat = new THREE.MeshStandardMaterial({
+    const ceilingMat = new THREE.MeshBasicMaterial({
       color: baseColor,
-      metalness: 0.1,
-      roughness: 0.9,
       side: THREE.DoubleSide,
     });
     const ceiling = new THREE.Mesh(ceilingGeo, ceilingMat);
@@ -314,7 +326,7 @@ export class Level2 extends LevelChunk {
 
     // Create a slightly yelloworange-tinted version of the base color for the blocks
     // Mix darkTeal (0x0a1a2a) with a hint of yelloworange (0xffaa00)
-    const tintedBlockColor = 0x1a2420; // Darker teal with warm undertone
+    const tintedBlockColor = 0x030605; // Near-black with warm teal tint
 
     // Left side angular structures - 3 blocks spaced along the corridor
     const zPositions = [35, 5, -25];
@@ -356,11 +368,7 @@ export class Level2 extends LevelChunk {
 
     // Side wall visuals and collision boundaries
     // Use thin BoxGeometry instead of PlaneGeometry for proper normals
-    const wallMat = new THREE.MeshStandardMaterial({
-      color: baseColor,
-      metalness: 0.2,
-      roughness: 0.8,
-    });
+    const wallMat = new THREE.MeshBasicMaterial({ color: baseColor });
 
     // Left wall
     const leftWallGeo = new THREE.BoxGeometry(wallThickness, roomHeight, roomDepth);
@@ -485,11 +493,7 @@ export class Level2 extends LevelChunk {
 
     // Back wall plane
     const backGeo = new THREE.PlaneGeometry(roomWidth, roomHeight);
-    const backMat = new THREE.MeshStandardMaterial({
-      color: baseColor,
-      metalness: 0.2,
-      roughness: 0.8,
-    });
+    const backMat = new THREE.MeshBasicMaterial({ color: baseColor });
     const backWall = new THREE.Mesh(backGeo, backMat);
     backWall.position.set(this.origin.x, this.origin.y + roomHeight / 2, this.origin.z + backZ);
     scene.add(backWall);
@@ -571,48 +575,4 @@ export class Level2 extends LevelChunk {
     }
   }
 
-  /**
-   * Create ambient lighting for the Tron atmosphere
-   */
-  private createAmbientLighting(
-    scene: THREE.Scene,
-    cyanColor: number,
-    orangeColor: number
-  ): void {
-    // Cyan point lights along ceiling (extended to cover full room depth)
-    for (let z = -50; z <= 50; z += 20) {
-      const cyanLight = new THREE.PointLight(cyanColor, 0.5, 40);
-      cyanLight.position.set(this.origin.x, this.origin.y + 20, this.origin.z + z);
-      scene.add(cyanLight);
-      this.objects.push(cyanLight);
-    }
-
-    // Orange point lights on left wall (extended along Z)
-    for (let z = -40; z <= 40; z += 40) {
-      const orangeLight = new THREE.PointLight(orangeColor, 0.3, 35);
-      orangeLight.position.set(this.origin.x - 30, this.origin.y + 10, this.origin.z + z);
-      scene.add(orangeLight);
-      this.objects.push(orangeLight);
-    }
-
-    // Orange point lights on right wall (extended along Z)
-    for (let z = -40; z <= 40; z += 40) {
-      const orangeLight = new THREE.PointLight(orangeColor, 0.3, 35);
-      orangeLight.position.set(this.origin.x + 30, this.origin.y + 10, this.origin.z + z);
-      scene.add(orangeLight);
-      this.objects.push(orangeLight);
-    }
-
-    // Additional light near back wall (illuminates back wall from front)
-    const backLight = new THREE.PointLight(cyanColor, 0.6, 50);
-    backLight.position.set(this.origin.x, this.origin.y + 12, this.origin.z - 30);
-    scene.add(backLight);
-    this.objects.push(backLight);
-
-    // Fill light for right wall (global sun comes from +X, so right wall is dark)
-    const rightFillLight = new THREE.PointLight(cyanColor, 0.5, 50);
-    rightFillLight.position.set(this.origin.x + 20, this.origin.y + 12, this.origin.z);
-    scene.add(rightFillLight);
-    this.objects.push(rightFillLight);
-  }
 }
