@@ -356,6 +356,7 @@ export class Level2 extends LevelChunk {
     if (this.grappleGun) return;
 
     const pickup = new THREE.Group();
+    pickup.userData.noGrapple = true;
 
     const pedestalBaseMat = new THREE.MeshBasicMaterial({ color: 0x111822 });
     const pedestalTrimMat = new THREE.MeshBasicMaterial({ color: 0x273849 });
@@ -480,6 +481,10 @@ export class Level2 extends LevelChunk {
     const worldPosition = localPosition.clone().add(this.origin);
     pickup.position.copy(worldPosition);
     pickup.visible = !this.grappleGunCollected;
+    // Ensure gun, pedestal, and pickup effects can never be grapple targets.
+    pickup.traverse(obj => {
+      obj.userData.noGrapple = true;
+    });
 
     scene.add(pickup);
     this.grappleGun = pickup;

@@ -55,6 +55,7 @@ export class Game {
   private jumpTutorialActive = false; // Track if jump tutorial is currently visible
   private shownLevel1DoubleJumpTutorial = false; // Track if we've completed the second pit tutorial in Level 1
   private level1DoubleJumpTutorialActive = false; // Track if second pit tutorial is currently visible
+  private hasShownLevel1DoubleJumpTutorialText = false; // Track if Level 1 "Double jump!" prompt has ever appeared
   private tutorialDismissTimeout: ReturnType<typeof setTimeout> | null = null; // Track pending dismiss timeout
   private tutorialDismissCallback: (() => void) | null = null; // Callback after tutorial toast fully dismisses
   private running = false;
@@ -281,6 +282,7 @@ export class Game {
     this.deathFadeOverlay.style.opacity = '1';
     this.deathFadeInProgress = true;
     this.deathFadeInAlpha = 1.0;
+    this.showTutorial('Move with WASD');
 
     this.running = true;
     this.animate();
@@ -965,7 +967,7 @@ export class Game {
       
       // Apply rope constraint if rope is taut
       if (anchorPoint) {
-        this.player.applyRopeConstraint(anchorPoint, effectiveRopeLength);
+        this.player.applyRopeConstraint(anchorPoint, effectiveRopeLength, dt);
       }
     } else {
       // NORMAL: Use character controller physics
@@ -1380,6 +1382,7 @@ export class Game {
 
     if (!this.level1DoubleJumpTutorialActive && level1.isAtDoubleJumpTutorialTrigger(this.player.position.z)) {
       this.level1DoubleJumpTutorialActive = true;
+      this.hasShownLevel1DoubleJumpTutorialText = true;
       this.showTutorial('Double jump!');
       this.dismissSignpost(); // Only one message at a time
     }
@@ -1653,6 +1656,9 @@ export class Game {
     }
     
     // Update double jump indicator
+    const shouldShowDoubleJumpIndicator = this.hasShownLevel1DoubleJumpTutorialText;
+    this.reticleIndicators.style.opacity = shouldShowDoubleJumpIndicator ? '1' : '0';
+
     if (this.player.canDoubleJump) {
       this.reticleIndicators.classList.remove('double-jump-empty');
     } else {

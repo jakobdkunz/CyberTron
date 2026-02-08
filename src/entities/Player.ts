@@ -173,6 +173,7 @@ export class Player {
   applyRopeConstraint(
     anchorPoint: THREE.Vector3,
     ropeLength: number,
+    dt: number,
   ): void {
     const currentPos = this.camera.position.clone();
     const toAnchor = anchorPoint.clone().sub(currentPos);
@@ -211,6 +212,23 @@ export class Player {
           z: bodyPos.z + corrected.z,
         }, true);
         this.updateCameraFromBody();
+
+        // Keep swing velocity consistent with actual rope pull so release preserves reel momentum.
+        const swingDt = Math.max(dt, 0.0001);
+        const correctionVelocity = new THREE.Vector3(
+          corrected.x / swingDt,
+          corrected.y / swingDt,
+          corrected.z / swingDt
+        );
+        const inwardSpeedFromConstraint = correctionVelocity.dot(ropeDir);
+        if (inwardSpeedFromConstraint > 0) {
+          const currentInwardSpeed = this.swingVelocity.dot(ropeDir);
+          if (inwardSpeedFromConstraint > currentInwardSpeed) {
+            this.swingVelocity.add(
+              ropeDir.clone().multiplyScalar(inwardSpeedFromConstraint - currentInwardSpeed)
+            );
+          }
+        }
 
         // If the rope constraint was blocked by a surface (ceiling/wall), cancel velocity in that direction
         // This prevents getting stuck pushing against surfaces

@@ -170,6 +170,20 @@ export class Level3 extends LevelChunk {
       if (startPlatform.edgeLines) {
         entryPortal.addExcludedFromView(startPlatform.edgeLines);
       }
+
+      const signLocalPosition = new THREE.Vector3(3.0, 0, startPlatformZ - 7.0);
+      const signpost = this.addSignpost(
+        scene,
+        signLocalPosition,
+        'Hold SHIFT to slow down time and extend your grapple reach.',
+        { accentColor: this.colors.greenCyan }
+      );
+      const signToPortal = new THREE.Vector3().subVectors(
+        new THREE.Vector3(0, 0, startPlatformZ + 5),
+        signLocalPosition
+      );
+      signpost.mesh.rotation.y = Math.atan2(signToPortal.x, signToPortal.z);
+      this.lineMaterials.push(...signpost.lineMaterials);
     });
 
     this.enqueueBuildStep(() => this.createPitWalls(scene, world, levelWidth, levelLength, pitDepth));
@@ -179,7 +193,7 @@ export class Level3 extends LevelChunk {
     this.enqueueBuildStep(() => this.createFloatingAccentsExtended(scene, world, standardBevel));
 
     this.enqueueBuildStep(() => {
-      // === END PLATFORM + SIGNPOST ===
+      // === END PLATFORM ===
       const endPlatformZ = -levelLength / 2 + 12; // Z = -88 in local coords
       const endPlatform = createTronBlock(
         new THREE.Vector3(0, platformHeight - 1, endPlatformZ).add(this.origin),
@@ -211,13 +225,6 @@ export class Level3 extends LevelChunk {
       if (victoryPillar.body) this.bodies.push(victoryPillar.body);
       if (victoryPillar.lineMaterials) this.lineMaterials.push(...victoryPillar.lineMaterials);
 
-      const signpost = this.addSignpost(
-        scene,
-        new THREE.Vector3(6, 0, endPlatformZ),
-        'SHIFT also extends your grapple reach a bit.',
-        { accentColor: this.colors.greenCyan }
-      );
-      this.lineMaterials.push(...signpost.lineMaterials);
     });
 
     this.enqueueBuildStep(() => this.createCeiling(scene, world, levelWidth, levelLength, 30));
@@ -418,10 +425,11 @@ export class Level3 extends LevelChunk {
     standardBevel: number,
     largeBevel: number
   ): void {
-    // Main grapple pillars - alternating green and magenta (first half: Z 75 to -32)
-    // Reduced density, spread evenly across width
+    // Main grapple pillars - alternating green and magenta (first half)
+    // Opening requires slowdown reach: first centered target is intentionally
+    // beyond normal grapple distance from the start platform.
     const mainPoints = [
-      { x: 0, y: 12, z: 75, size: 5, green: true },
+      { x: 0, y: 12, z: 52, size: 5, green: true }, // Centered intro target
       { x: 12, y: 14, z: 45, size: 5, green: true },
       { x: -8, y: 11, z: 30, size: 4, green: false },  // Magenta
       { x: 5, y: 12, z: 0, size: 4, green: false },   // Magenta - at halfway
@@ -450,8 +458,7 @@ export class Level3 extends LevelChunk {
     // Smaller stepping stones - alternating colors (first half)
     // Reduced density, spread evenly across width
     const smallPoints = [
-      { x: -15, y: 8, z: 68, size: 3, green: true },
-      { x: -4, y: 9, z: 52, size: 2.5, green: false },
+      { x: -14, y: 9, z: 38, size: 2.5, green: false },
       { x: 18, y: 11, z: 8, size: 3, green: true },
     ];
 
@@ -547,7 +554,6 @@ export class Level3 extends LevelChunk {
     // Floating decorative blocks - magenta accents scattered around (first half)
     // Reduced density - removed about 1/3 of blocks
     const accents = [
-      { x: 15, y: 8, z: 70, size: 2 },
       { x: 18, y: 12, z: 42, size: 2 },
       { x: 16, y: 7, z: 12, size: 2 },
       { x: -16, y: 9, z: 2, size: 1.5 },
@@ -573,7 +579,7 @@ export class Level3 extends LevelChunk {
     // Green floating accents on opposite sides (first half)
     // Reduced density - removed about 1/3 of blocks
     const greenAccents = [
-      { x: -20, y: 10, z: 65, size: 1.5 },
+      { x: -20, y: 10, z: 40, size: 1.5 },
       { x: 20, y: 8, z: 50, size: 2 },
       { x: 20, y: 9, z: 20, size: 2 },
     ];
