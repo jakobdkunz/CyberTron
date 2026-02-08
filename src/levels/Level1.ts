@@ -10,81 +10,159 @@ import { LevelChunk } from './LevelChunk';
  * - Dev portals (Level 10, Level 5) are behind the player
  */
 export class Level1 extends LevelChunk {
+  private readonly FIRST_PIT_CENTER_Z = 0;
+  private readonly FIRST_PIT_LENGTH = 8;
+  private readonly FIRST_PIT_DEPTH = 1.2;
+  private readonly SECOND_PIT_LENGTH = 26;
+  private readonly SECOND_PIT_DEPTH = 2.6;
+  // Keep spacing roughly consistent with spawn->first pit distance (spawn Z ~= 78).
+  private readonly SECOND_PIT_NEAR_EDGE_Z = -78;
+  private readonly SECOND_PIT_CENTER_Z =
+    this.SECOND_PIT_NEAR_EDGE_Z - this.SECOND_PIT_LENGTH / 2;
+  private readonly PIT_INTERIOR_DARKEN = 0.72;
+  private readonly JUMP_TUTORIAL_TRIGGER_OFFSET = 30;
+  private readonly DOUBLE_JUMP_TUTORIAL_TRIGGER_OFFSET = 30;
+  private readonly PIT_CLEAR_MARGIN = 1;
+
   constructor() {
     super(1); // Level ID 1 (Hub/Spawn Hallway)
+  }
+
+  /**
+   * Check if player has reached the jump tutorial trigger before the pit.
+   * @param playerWorldZ Player's world Z position
+   */
+  isAtJumpTutorialTrigger(playerWorldZ: number): boolean {
+    const localZ = playerWorldZ - this.origin.z;
+    const pitNearEdge = this.FIRST_PIT_CENTER_Z + this.FIRST_PIT_LENGTH / 2;
+    const pitFarEdge = this.FIRST_PIT_CENTER_Z - this.FIRST_PIT_LENGTH / 2;
+    return localZ <= pitNearEdge + this.JUMP_TUTORIAL_TRIGGER_OFFSET && localZ > pitFarEdge;
+  }
+
+  /**
+   * Check if player has fully crossed past the pit.
+   * @param playerWorldZ Player's world Z position
+   */
+  hasClearedJumpPit(playerWorldZ: number): boolean {
+    const localZ = playerWorldZ - this.origin.z;
+    const pitFarEdge = this.FIRST_PIT_CENTER_Z - this.FIRST_PIT_LENGTH / 2;
+    return localZ <= pitFarEdge - this.PIT_CLEAR_MARGIN;
+  }
+
+  /**
+   * Check if player has reached the second pit's tutorial trigger.
+   * @param playerWorldZ Player's world Z position
+   */
+  isAtDoubleJumpTutorialTrigger(playerWorldZ: number): boolean {
+    const localZ = playerWorldZ - this.origin.z;
+    const pitNearEdge = this.SECOND_PIT_CENTER_Z + this.SECOND_PIT_LENGTH / 2;
+    const pitFarEdge = this.SECOND_PIT_CENTER_Z - this.SECOND_PIT_LENGTH / 2;
+    return localZ <= pitNearEdge + this.DOUBLE_JUMP_TUTORIAL_TRIGGER_OFFSET && localZ > pitFarEdge;
+  }
+
+  /**
+   * Check if player has fully crossed the second pit.
+   * @param playerWorldZ Player's world Z position
+   */
+  hasClearedDoubleJumpPit(playerWorldZ: number): boolean {
+    const localZ = playerWorldZ - this.origin.z;
+    const pitFarEdge = this.SECOND_PIT_CENTER_Z - this.SECOND_PIT_LENGTH / 2;
+    return localZ <= pitFarEdge;
   }
 
   protected build(scene: THREE.Scene, world: RAPIER.World): void {
     // Hallway dimensions
     const hallwayWidth = 12;
-    const hallwayLength = 120;
+    const hallwayLength = 320;
     const hallwayHeight = 8;
     
     // Color palette - gradient from bright to dark
     const brightFloor = new THREE.Color(0xc8c8c0);
-    const darkFloor = new THREE.Color(0x1a1a18);
+    const darkFloor = new THREE.Color(0x000000);
     const brightWall = new THREE.Color(0xf0f0e8);
-    const darkWall = new THREE.Color(0x0a0a08);
+    const darkWall = new THREE.Color(0x000000);
     const brightCeiling = new THREE.Color(0xf8f8f0);
-    const darkCeiling = new THREE.Color(0x080808);
+    const darkCeiling = new THREE.Color(0x000000);
     const trimColor = 0x505048;
 
-    // === FLOOR with gradient ===
-    this.createGradientFloor(scene, world, hallwayWidth, hallwayLength, brightFloor, darkFloor);
+    this.enqueueBuildStep(() => {
+      // === FLOOR with gradient ===
+      this.createGradientFloor(
+        scene,
+        world,
+        hallwayWidth,
+        hallwayLength,
+        brightFloor,
+        darkFloor
+      );
+    });
 
-    // === CEILING with gradient and lights ===
-    this.createGradientCeiling(scene, hallwayWidth, hallwayLength, hallwayHeight, brightCeiling, darkCeiling);
+    this.enqueueBuildStep(() => {
+      // === CEILING with gradient ===
+      this.createGradientCeiling(scene, hallwayWidth, hallwayLength, hallwayHeight, brightCeiling, darkCeiling);
+    });
 
-    // === WALLS with gradient ===
-    this.createGradientWalls(scene, world, hallwayWidth, hallwayLength, hallwayHeight, brightWall, darkWall, trimColor);
+    this.enqueueBuildStep(() => {
+      // === WALLS with gradient ===
+      this.createGradientWalls(scene, world, hallwayWidth, hallwayLength, hallwayHeight, brightWall, darkWall, trimColor);
+    });
 
-    // === END WALLS ===
-    this.createEndWalls(scene, world, hallwayWidth, hallwayLength, hallwayHeight, brightWall, darkWall, trimColor);
+    this.enqueueBuildStep(() => {
+      // === END WALLS ===
+      this.createEndWalls(scene, world, hallwayWidth, hallwayLength, hallwayHeight, brightWall, darkWall, trimColor);
+    });
 
-    // === LEVEL 2 PORTAL (at the far end, in front of player) ===
+    this.enqueueBuildStep(() => {
+      // === LEVEL 2 PORTAL (at the far end, in front of player) ===
     const frontZ = -hallwayLength / 2 + 3;
-    const mainPortalRadius = 3.5;
+    const mainPortalRadius = 7.5;
+    const mainPortalY = hallwayHeight / 2;
 
     // Level 2 portal (cyan - Tron Grid Arena) - large and prominent, slow dramatic expansion
     this.addPortal(
       scene, world,
-      new THREE.Vector3(0, mainPortalRadius, frontZ),
+      new THREE.Vector3(0, mainPortalY, frontZ),
       new THREE.Euler(0, 0, 0),
       0x00d4ff,
       { destinationLevelId: 2, radius: mainPortalRadius, expansionSpeed: 2 }
     );
+    });
 
-    // === DEV PORTALS (behind player, in bright area) ===
-    const backZ = hallwayLength / 2 - 5;
+    this.enqueueBuildStep(() => {
+      // === DEV PORTALS (behind player, in bright area) ===
+      const backZ = hallwayLength / 2 - 5;
 
-    // Level 99 portal (blue - Campaign) - left side
-    this.createBox(scene, world, new THREE.Vector3(-4, 2.5, backZ), new THREE.Vector3(0.15, 5, 0.15), trimColor);
-    this.createBox(scene, world, new THREE.Vector3(-1, 2.5, backZ), new THREE.Vector3(0.15, 5, 0.15), trimColor);
-    this.createBox(scene, world, new THREE.Vector3(-2.5, 5.4, backZ), new THREE.Vector3(3.3, 0.15, 0.15), trimColor);
+      // Level 99 portal (blue - Campaign) - left side
+      this.createBox(scene, world, new THREE.Vector3(-4, 2.5, backZ), new THREE.Vector3(0.15, 5, 0.15), trimColor);
+      this.createBox(scene, world, new THREE.Vector3(-1, 2.5, backZ), new THREE.Vector3(0.15, 5, 0.15), trimColor);
+      this.createBox(scene, world, new THREE.Vector3(-2.5, 5.4, backZ), new THREE.Vector3(3.3, 0.15, 0.15), trimColor);
 
-    this.addPortal(
-      scene, world,
-      new THREE.Vector3(-2.5, 2, backZ),
-      new THREE.Euler(0, Math.PI, 0),
-      0x4488ff,
-      { destinationLevelId: 99 }
-    );
+      this.addPortal(
+        scene, world,
+        new THREE.Vector3(-2.5, 2, backZ),
+        new THREE.Euler(0, Math.PI, 0),
+        0x4488ff,
+        { destinationLevelId: 99 }
+      );
 
-    // Level 0 portal (orange - Stress Test) - right side
-    this.createBox(scene, world, new THREE.Vector3(1, 2.5, backZ), new THREE.Vector3(0.15, 5, 0.15), trimColor);
-    this.createBox(scene, world, new THREE.Vector3(4, 2.5, backZ), new THREE.Vector3(0.15, 5, 0.15), trimColor);
-    this.createBox(scene, world, new THREE.Vector3(2.5, 5.4, backZ), new THREE.Vector3(3.3, 0.15, 0.15), trimColor);
+      // Level 0 portal (orange - Stress Test) - right side
+      this.createBox(scene, world, new THREE.Vector3(1, 2.5, backZ), new THREE.Vector3(0.15, 5, 0.15), trimColor);
+      this.createBox(scene, world, new THREE.Vector3(4, 2.5, backZ), new THREE.Vector3(0.15, 5, 0.15), trimColor);
+      this.createBox(scene, world, new THREE.Vector3(2.5, 5.4, backZ), new THREE.Vector3(3.3, 0.15, 0.15), trimColor);
 
-    this.addPortal(
-      scene, world,
-      new THREE.Vector3(2.5, 2, backZ),
-      new THREE.Euler(0, Math.PI, 0),
-      0xff8800,
-      { destinationLevelId: 0 }
-    );
+      this.addPortal(
+        scene, world,
+        new THREE.Vector3(2.5, 2, backZ),
+        new THREE.Euler(0, Math.PI, 0),
+        0xff8800,
+        { destinationLevelId: 0 }
+      );
+    });
 
-    // === GRADIENT LIGHTING ===
-    this.createGradientLighting(scene, hallwayLength, hallwayHeight);
+    this.enqueueBuildStep(() => {
+      // === GRADIENT LIGHTING ===
+      this.createGradientLighting(scene, hallwayLength);
+    });
   }
 
   /** Subdivisions along the gradient axis for vertex-colored surfaces */
@@ -138,31 +216,234 @@ export class Level1 extends LevelChunk {
     brightColor: THREE.Color,
     darkColor: THREE.Color
   ): void {
-    // Main floor surface with vertex-color gradient
-    // Local Y → world -Z after rotation, so invert the gradient
+    const pits = [
+      { centerZ: this.FIRST_PIT_CENTER_Z, length: this.FIRST_PIT_LENGTH, depth: this.FIRST_PIT_DEPTH },
+      { centerZ: this.SECOND_PIT_CENTER_Z, length: this.SECOND_PIT_LENGTH, depth: this.SECOND_PIT_DEPTH },
+    ].map((pit) => ({
+      ...pit,
+      nearEdge: pit.centerZ + pit.length / 2,
+      farEdge: pit.centerZ - pit.length / 2,
+    })).sort((a, b) => b.nearEdge - a.nearEdge);
+
+    const floorSegments: Array<{ centerZ: number; length: number }> = [];
+    let cursorZ = length / 2;
+    for (const pit of pits) {
+      const segmentLength = cursorZ - pit.nearEdge;
+      if (segmentLength > 0) {
+        floorSegments.push({
+          centerZ: (cursorZ + pit.nearEdge) / 2,
+          length: segmentLength,
+        });
+      }
+      cursorZ = pit.farEdge;
+    }
+    const finalSegmentLength = cursorZ + length / 2;
+    if (finalSegmentLength > 0) {
+      floorSegments.push({
+        centerZ: (cursorZ + (-length / 2)) / 2,
+        length: finalSegmentLength,
+      });
+    }
+
+    const applyFloorSegmentGradient = (geo: THREE.BufferGeometry, segmentCenterZ: number) => {
+      const pos = geo.attributes.position;
+      const n = pos.count;
+      const colors = new Float32Array(n * 3);
+      const tmp = new THREE.Color();
+      for (let i = 0; i < n; i++) {
+        const localY = pos.getY(i);
+        // PlaneGeometry local +Y maps to world -Z after floor rotation (-PI/2 on X)
+        const worldZ = segmentCenterZ - localY;
+        let t = (worldZ + length / 2) / length;
+        t = Math.max(0, Math.min(1, t));
+        const s = t * t * (3 - 2 * t); // smoothstep(0, 1, t)
+        tmp.copy(darkColor).lerp(brightColor, s);
+        colors[i * 3] = tmp.r;
+        colors[i * 3 + 1] = tmp.g;
+        colors[i * 3 + 2] = tmp.b;
+      }
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    };
+
     const segs = Level1.GRAD_SEGS;
-    const floorGeo = new THREE.PlaneGeometry(width, length, 1, segs);
-    this.applyVertexGradient(floorGeo, 1, length, brightColor, darkColor, true);
-    const floorMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
-    const floor = new THREE.Mesh(floorGeo, floorMat);
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.copy(this.origin);
-    this.addMesh(scene, floor);
+    for (const segment of floorSegments) {
+      const floorGeo = new THREE.PlaneGeometry(width, segment.length, 1, segs);
+      applyFloorSegmentGradient(floorGeo, segment.centerZ);
+      const floorMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
+      const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+      floorMesh.rotation.x = -Math.PI / 2;
+      floorMesh.position.set(this.origin.x, this.origin.y, this.origin.z + segment.centerZ);
+      this.addMesh(scene, floorMesh);
+    }
+
+    const gradientColorAtZ = (worldZ: number): THREE.Color => {
+      let t = (worldZ + length / 2) / length;
+      t = Math.max(0, Math.min(1, t));
+      const s = t * t * (3 - 2 * t); // smoothstep(0, 1, t)
+      return darkColor.clone().lerp(brightColor, s);
+    };
+
+    const createPitWall = (zPos: number, pitDepth: number, wallColor: THREE.Color, flip = false): THREE.Mesh => {
+      const wallGeo = new THREE.PlaneGeometry(width, pitDepth);
+      const count = wallGeo.attributes.position.count;
+      const colors = new Float32Array(count * 3);
+      for (let i = 0; i < count; i++) {
+        colors[i * 3] = wallColor.r;
+        colors[i * 3 + 1] = wallColor.g;
+        colors[i * 3 + 2] = wallColor.b;
+      }
+      wallGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+
+      const wallMat = new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        side: THREE.DoubleSide,
+      });
+
+      const wall = new THREE.Mesh(wallGeo, wallMat);
+      if (flip) wall.rotation.y = Math.PI;
+      wall.position.set(this.origin.x, this.origin.y - pitDepth / 2, this.origin.z + zPos);
+      return wall;
+    };
+
+    const createPitSideWall = (
+      pitCenterZ: number,
+      pitLength: number,
+      pitDepth: number,
+      pitSideColor: THREE.Color,
+      xPos: number,
+      flip = false
+    ): THREE.Mesh => {
+      const wallGeo = new THREE.PlaneGeometry(pitLength, pitDepth);
+      const count = wallGeo.attributes.position.count;
+      const colors = new Float32Array(count * 3);
+      for (let i = 0; i < count; i++) {
+        colors[i * 3] = pitSideColor.r;
+        colors[i * 3 + 1] = pitSideColor.g;
+        colors[i * 3 + 2] = pitSideColor.b;
+      }
+      wallGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+
+      const wallMat = new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        side: THREE.DoubleSide,
+      });
+
+      const wall = new THREE.Mesh(wallGeo, wallMat);
+      wall.rotation.y = flip ? -Math.PI / 2 : Math.PI / 2;
+      wall.position.set(this.origin.x + xPos, this.origin.y - pitDepth / 2, this.origin.z + pitCenterZ);
+      return wall;
+    };
+
+    const pitEdgeMat = new THREE.MeshBasicMaterial({
+      color: 0x8a8a80,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+    });
+    const edgeThickness = 0.08;
+    const edgeY = this.origin.y + 0.004;
+
+    const addPit = (pit: { centerZ: number; length: number; depth: number; nearEdge: number; farEdge: number }) => {
+      const pitBottomGeo = new THREE.PlaneGeometry(width, pit.length);
+      applyFloorSegmentGradient(pitBottomGeo, pit.centerZ);
+      const pitBottomColors = pitBottomGeo.getAttribute('color') as THREE.BufferAttribute;
+      for (let i = 0; i < pitBottomColors.count; i++) {
+        pitBottomColors.setXYZ(
+          i,
+          pitBottomColors.getX(i) * this.PIT_INTERIOR_DARKEN,
+          pitBottomColors.getY(i) * this.PIT_INTERIOR_DARKEN,
+          pitBottomColors.getZ(i) * this.PIT_INTERIOR_DARKEN
+        );
+      }
+      pitBottomColors.needsUpdate = true;
+      const pitBottomMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
+      const pitBottom = new THREE.Mesh(pitBottomGeo, pitBottomMat);
+      pitBottom.rotation.x = -Math.PI / 2;
+      pitBottom.position.set(this.origin.x, this.origin.y - pit.depth, this.origin.z + pit.centerZ);
+      this.addMesh(scene, pitBottom);
+
+      const pitFrontWallColor = gradientColorAtZ(pit.nearEdge).multiplyScalar(this.PIT_INTERIOR_DARKEN);
+      const pitBackWallColor = gradientColorAtZ(pit.farEdge).multiplyScalar(this.PIT_INTERIOR_DARKEN);
+      this.addMesh(scene, createPitWall(pit.nearEdge, pit.depth, pitFrontWallColor));
+      this.addMesh(scene, createPitWall(pit.farEdge, pit.depth, pitBackWallColor, true));
+
+      const pitSideColor = gradientColorAtZ(pit.centerZ).multiplyScalar(this.PIT_INTERIOR_DARKEN);
+      this.addMesh(scene, createPitSideWall(pit.centerZ, pit.length, pit.depth, pitSideColor, -width / 2));
+      this.addMesh(scene, createPitSideWall(pit.centerZ, pit.length, pit.depth, pitSideColor, width / 2, true));
+
+      const frontEdge = new THREE.Mesh(new THREE.PlaneGeometry(width, edgeThickness), pitEdgeMat);
+      frontEdge.rotation.x = -Math.PI / 2;
+      frontEdge.position.set(this.origin.x, edgeY, this.origin.z + pit.nearEdge);
+      this.addMesh(scene, frontEdge);
+
+      const backEdge = new THREE.Mesh(new THREE.PlaneGeometry(width, edgeThickness), pitEdgeMat);
+      backEdge.rotation.x = -Math.PI / 2;
+      backEdge.position.set(this.origin.x, edgeY, this.origin.z + pit.farEdge);
+      this.addMesh(scene, backEdge);
+
+      const leftEdge = new THREE.Mesh(new THREE.PlaneGeometry(edgeThickness, pit.length), pitEdgeMat);
+      leftEdge.rotation.x = -Math.PI / 2;
+      leftEdge.position.set(this.origin.x - width / 2, edgeY, this.origin.z + pit.centerZ);
+      this.addMesh(scene, leftEdge);
+
+      const rightEdge = new THREE.Mesh(new THREE.PlaneGeometry(edgeThickness, pit.length), pitEdgeMat);
+      rightEdge.rotation.x = -Math.PI / 2;
+      rightEdge.position.set(this.origin.x + width / 2, edgeY, this.origin.z + pit.centerZ);
+      this.addMesh(scene, rightEdge);
+
+      const pitBottomBodyDesc = RAPIER.RigidBodyDesc.fixed()
+        .setTranslation(this.origin.x, this.origin.y - pit.depth - 0.1, this.origin.z + pit.centerZ);
+      const pitBottomBody = world.createRigidBody(pitBottomBodyDesc);
+      world.createCollider(RAPIER.ColliderDesc.cuboid(width / 2, 0.1, pit.length / 2), pitBottomBody);
+      this.addBody(pitBottomBody);
+
+      const pitLeftWallBodyDesc = RAPIER.RigidBodyDesc.fixed()
+        .setTranslation(this.origin.x - width / 2, this.origin.y - pit.depth / 2, this.origin.z + pit.centerZ);
+      const pitLeftWallBody = world.createRigidBody(pitLeftWallBodyDesc);
+      world.createCollider(RAPIER.ColliderDesc.cuboid(0.2, pit.depth / 2, pit.length / 2), pitLeftWallBody);
+      this.addBody(pitLeftWallBody);
+
+      const pitRightWallBodyDesc = RAPIER.RigidBodyDesc.fixed()
+        .setTranslation(this.origin.x + width / 2, this.origin.y - pit.depth / 2, this.origin.z + pit.centerZ);
+      const pitRightWallBody = world.createRigidBody(pitRightWallBodyDesc);
+      world.createCollider(RAPIER.ColliderDesc.cuboid(0.2, pit.depth / 2, pit.length / 2), pitRightWallBody);
+      this.addBody(pitRightWallBody);
+
+      // Near edge wall collider (prevents player capsule from clipping into floor underside when jumping)
+      const pitNearWallBodyDesc = RAPIER.RigidBodyDesc.fixed()
+        .setTranslation(this.origin.x, this.origin.y - pit.depth / 2, this.origin.z + pit.nearEdge);
+      const pitNearWallBody = world.createRigidBody(pitNearWallBodyDesc);
+      world.createCollider(RAPIER.ColliderDesc.cuboid(width / 2, pit.depth / 2, 0.2), pitNearWallBody);
+      this.addBody(pitNearWallBody);
+
+      // Far edge wall collider
+      const pitFarWallBodyDesc = RAPIER.RigidBodyDesc.fixed()
+        .setTranslation(this.origin.x, this.origin.y - pit.depth / 2, this.origin.z + pit.farEdge);
+      const pitFarWallBody = world.createRigidBody(pitFarWallBodyDesc);
+      world.createCollider(RAPIER.ColliderDesc.cuboid(width / 2, pit.depth / 2, 0.2), pitFarWallBody);
+      this.addBody(pitFarWallBody);
+    };
+
+    for (const pit of pits) {
+      addPit(pit);
+    }
 
     // Tile grid lines (visible in bright area, fade to invisible in dark)
     const tileSize = 2;
+    const isInsideAnyPit = (z: number): boolean => pits.some((pit) => z >= pit.farEdge && z <= pit.nearEdge);
 
     // Z-direction lines (one per Z position, full width)
     for (let z = -length / 2; z <= length / 2; z += tileSize) {
+      if (isInsideAnyPit(z)) continue;
       const t = (z + length / 2) / length;
       const opacity = Math.max(0.05, t * 0.4);
-      
-      const lineMat = new THREE.MeshBasicMaterial({ 
-        color: 0x606058, 
-        transparent: true, 
-        opacity: opacity 
+
+      const lineMat = new THREE.MeshBasicMaterial({
+        color: 0x606058,
+        transparent: true,
+        opacity,
       });
-      
+
       const lineGeo = new THREE.PlaneGeometry(width, 0.05);
       const line = new THREE.Mesh(lineGeo, lineMat);
       line.rotation.x = -Math.PI / 2;
@@ -170,14 +451,10 @@ export class Level1 extends LevelChunk {
       scene.add(line);
       this.objects.push(line);
     }
-    
-    // X-direction lines (segmented for gradient opacity without custom shaders)
-    const xSegments = 6;
-    const segLength = length / xSegments;
-    for (let x = -width / 2; x <= width / 2; x += tileSize) {
-      for (let s = 0; s < xSegments; s++) {
-        const segZ = -length / 2 + segLength * (s + 0.5);
-        const t = (segZ + length / 2) / length;
+
+    for (const pit of pits) {
+      for (let z = pit.farEdge; z <= pit.nearEdge; z += tileSize) {
+        const t = (z + length / 2) / length;
         const opacity = Math.max(0.05, t * 0.4);
 
         const lineMat = new THREE.MeshBasicMaterial({
@@ -185,21 +462,66 @@ export class Level1 extends LevelChunk {
           transparent: true,
           opacity,
         });
-        const lineGeo = new THREE.PlaneGeometry(0.05, segLength);
+
+        const lineGeo = new THREE.PlaneGeometry(width, 0.05);
         const line = new THREE.Mesh(lineGeo, lineMat);
         line.rotation.x = -Math.PI / 2;
-        line.position.set(this.origin.x + x, this.origin.y + 0.002, this.origin.z + segZ);
+        line.position.set(this.origin.x, this.origin.y - pit.depth + 0.002, this.origin.z + z);
         scene.add(line);
         this.objects.push(line);
       }
     }
 
-    // Physics floor
-    const bodyDesc = RAPIER.RigidBodyDesc.fixed()
-      .setTranslation(this.origin.x, this.origin.y - 0.1, this.origin.z);
-    const body = world.createRigidBody(bodyDesc);
-    world.createCollider(RAPIER.ColliderDesc.cuboid(width / 2, 0.1, length / 2), body);
-    this.addBody(body);
+    const addXLineSegment = (x: number, zCenter: number, zLength: number) => {
+      if (zLength <= 0) return;
+      const t = (zCenter + length / 2) / length;
+      const opacity = Math.max(0.05, t * 0.4);
+
+      const lineMat = new THREE.MeshBasicMaterial({
+        color: 0x606058,
+        transparent: true,
+        opacity,
+      });
+      const lineGeo = new THREE.PlaneGeometry(0.05, zLength);
+      const line = new THREE.Mesh(lineGeo, lineMat);
+      line.rotation.x = -Math.PI / 2;
+      line.position.set(this.origin.x + x, this.origin.y + 0.002, this.origin.z + zCenter);
+      scene.add(line);
+      this.objects.push(line);
+    };
+
+    for (let x = -width / 2; x <= width / 2; x += tileSize) {
+      for (const segment of floorSegments) {
+        addXLineSegment(x, segment.centerZ, segment.length);
+      }
+    }
+
+    for (const pit of pits) {
+      for (let x = -width / 2; x <= width / 2; x += tileSize) {
+        const t = (pit.centerZ + length / 2) / length;
+        const opacity = Math.max(0.05, t * 0.4);
+
+        const lineMat = new THREE.MeshBasicMaterial({
+          color: 0x606058,
+          transparent: true,
+          opacity,
+        });
+        const lineGeo = new THREE.PlaneGeometry(0.05, pit.length);
+        const line = new THREE.Mesh(lineGeo, lineMat);
+        line.rotation.x = -Math.PI / 2;
+        line.position.set(this.origin.x + x, this.origin.y - pit.depth + 0.002, this.origin.z + pit.centerZ);
+        scene.add(line);
+        this.objects.push(line);
+      }
+    }
+
+    for (const segment of floorSegments) {
+      const floorBodyDesc = RAPIER.RigidBodyDesc.fixed()
+        .setTranslation(this.origin.x, this.origin.y - 0.025, this.origin.z + segment.centerZ);
+      const floorBody = world.createRigidBody(floorBodyDesc);
+      world.createCollider(RAPIER.ColliderDesc.cuboid(width / 2, 0.025, segment.length / 2), floorBody);
+      this.addBody(floorBody);
+    }
   }
 
   /**
@@ -224,53 +546,6 @@ export class Level1 extends LevelChunk {
     ceiling.position.set(this.origin.x, this.origin.y + height, this.origin.z);
     scene.add(ceiling);
     this.objects.push(ceiling);
-
-    // Light panels - brighter at spawn, dimmer/off toward portal
-    for (let z = -20; z <= 25; z += 10) {
-      // Calculate brightness based on position
-      const t = (z + length / 2) / length;
-      const brightness = Math.max(0, t);
-      
-      if (brightness > 0.1) {
-        // Light panel (only visible in brighter areas)
-        const panelBrightness = Math.floor(brightness * 255);
-        const panelColor = new THREE.Color(`rgb(${panelBrightness}, ${panelBrightness}, ${Math.floor(panelBrightness * 0.95)})`);
-        const lightPanelMat = new THREE.MeshBasicMaterial({ color: panelColor });
-        
-        const panelGeo = new THREE.PlaneGeometry(1.5, 3);
-        const panel = new THREE.Mesh(panelGeo, lightPanelMat);
-        panel.rotation.x = Math.PI / 2;
-        panel.position.set(this.origin.x, this.origin.y + height - 0.01, this.origin.z + z);
-        scene.add(panel);
-        this.objects.push(panel);
-
-        // Dark frame around light panel
-        const frameColor = 0x404038;
-        const frameMat = new THREE.MeshStandardMaterial({ color: frameColor });
-        
-        const hFrameGeo = new THREE.BoxGeometry(1.7, 0.05, 0.1);
-        const topFrame = new THREE.Mesh(hFrameGeo, frameMat);
-        topFrame.position.set(this.origin.x, this.origin.y + height - 0.02, this.origin.z + z + 1.55);
-        scene.add(topFrame);
-        this.objects.push(topFrame);
-        
-        const bottomFrame = new THREE.Mesh(hFrameGeo, frameMat);
-        bottomFrame.position.set(this.origin.x, this.origin.y + height - 0.02, this.origin.z + z - 1.55);
-        scene.add(bottomFrame);
-        this.objects.push(bottomFrame);
-
-        const vFrameGeo = new THREE.BoxGeometry(0.1, 0.05, 3.2);
-        const leftFrame = new THREE.Mesh(vFrameGeo, frameMat);
-        leftFrame.position.set(this.origin.x - 0.8, this.origin.y + height - 0.02, this.origin.z + z);
-        scene.add(leftFrame);
-        this.objects.push(leftFrame);
-        
-        const rightFrame = new THREE.Mesh(vFrameGeo, frameMat);
-        rightFrame.position.set(this.origin.x + 0.8, this.origin.y + height - 0.02, this.origin.z + z);
-        scene.add(rightFrame);
-        this.objects.push(rightFrame);
-      }
-    }
   }
 
   /**
@@ -420,22 +695,8 @@ export class Level1 extends LevelChunk {
    */
   private createGradientLighting(
     scene: THREE.Scene,
-    hallwayLength: number,
-    hallwayHeight: number
+    hallwayLength: number
   ): void {
-    // Point lights that decrease in intensity toward the dark end
-    for (let z = -15; z <= 25; z += 10) {
-      const t = (z + hallwayLength / 2) / hallwayLength;
-      const intensity = Math.max(0, t * 0.8);
-      
-      if (intensity > 0.05) {
-        const light = new THREE.PointLight(0xfff8f0, intensity, 20);
-        light.position.set(this.origin.x, this.origin.y + hallwayHeight - 0.5, this.origin.z + z);
-        scene.add(light);
-        this.objects.push(light);
-      }
-    }
-
     // Subtle ambient at dark end so it's not pitch black (portal provides some glow)
     const darkAmbient = new THREE.PointLight(0x00d4ff, 0.15, 25);
     darkAmbient.position.set(this.origin.x, this.origin.y + 3, this.origin.z - hallwayLength / 2 + 5);

@@ -6,6 +6,8 @@ import { PORTAL_RES } from '../types';
 // Default portal dimensions
 const DEFAULT_PORTAL_RADIUS = 2;
 const BORDER_THICKNESS = 0.08;  // Thinner border - particles create the visual
+const BORDER_COLLIDER_RADIUS = 0.05; // Collision sphere radius for border ring
+const BORDER_COLLIDER_OUTSET = 0.10; // Push collider ring slightly outside portal surface radius
 
 // Spark particle effect settings
 const SPARK_COUNT = 4000;          // Total particles in pool
@@ -37,7 +39,7 @@ export interface PortalOptions {
   enableExpansion?: boolean;
   /** Target level ID for cross-level portals */
   destinationLevelId?: number;
-  /** Portal radius (default: 2). Note: Linked portals should use the same radius */
+  /** Portal radius (default: 2). Linked portals may use different radii. */
   radius?: number;
   /** Custom expansion distance threshold (default: 30). Higher = expands from further away */
   expansionDistance?: number;
@@ -650,11 +652,12 @@ export class Portal {
     for (let i = 0; i < numSpheres; i++) {
       const angle = (i / numSpheres) * Math.PI * 2;
 
-      // Position on the ring (in portal's local XY plane)
-      const x = Math.cos(angle) * this.radius;
-      const y = Math.sin(angle) * this.radius;
+      // Position on an outward-offset ring so edge collisions happen later near portal rim.
+      const colliderRingRadius = this.radius + BORDER_COLLIDER_OUTSET;
+      const x = Math.cos(angle) * colliderRingRadius;
+      const y = Math.sin(angle) * colliderRingRadius;
 
-      const colliderDesc = RAPIER.ColliderDesc.ball(BORDER_THICKNESS)
+      const colliderDesc = RAPIER.ColliderDesc.ball(BORDER_COLLIDER_RADIUS)
         .setTranslation(x, y, 0);
 
       world.createCollider(colliderDesc, this.borderBody);
@@ -662,18 +665,12 @@ export class Portal {
   }
 
   /**
-   * Link this portal to its destination
+   * Link this portal to its destination.
+   * Mismatched portal sizes are supported: traversal preserves the same local
+   * offset from portal center in portal space (no scaling to destination size).
    */
   linkTo(destination: Portal): void {
     this.destination = destination;
-    
-    // Warn if linked portals have different sizes
-    if (destination.radius !== this.radius) {
-      console.warn(
-        `Portal size mismatch: source radius=${this.radius}, destination radius=${destination.radius}. ` +
-        `Linked portals should use the same radius for proper visuals.`
-      );
-    }
   }
 
   /**

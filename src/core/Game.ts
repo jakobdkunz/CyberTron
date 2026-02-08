@@ -7,6 +7,7 @@ import { Portal } from '../entities/Portal';
 import { PortalRenderer } from '../rendering/PortalRenderer';
 import { GrappleSystem } from '../systems/GrappleSystem';
 import { Level0 } from '../levels/Level0';
+import { Level1 } from '../levels/Level1';
 import { Level2 } from '../levels/Level2';
 import { Level3 } from '../levels/Level3';
 import { GRAVITY, PLAYER_HEIGHT, LEVEL_SPACING } from '../types';
@@ -43,16 +44,22 @@ export class Game {
   private isPaused = false; // Game pause state
   private resumeTime = 0; // Timestamp of last resume, used to prevent immediate re-pause
   private hasPlayerMoved = false; // Track if player has ever moved (for tutorial)
+  private isGrappleUnlocked = false; // Grapple starts locked until Grapple Gun pickup is collected
   private hasPlayerGrappled = false; // Track if player has ever grappled (for L11 tutorial)
   private shownGrappleTutorial = false; // Track if we've shown the grapple tutorial
+  private grappleTutorialActive = false; // Track if click-to-grapple tutorial is currently visible
+  private grappleTutorialConnectedTime = 0; // Continuous connected-grapple time in seconds
   private shownSlowdownTutorial = false; // Track if we've shown the slowdown tutorial (L3 halfway)
   private slowdownTutorialActive = false; // Track if slowdown tutorial is currently visible
-  private shownDoubleJumpTutorial = false; // Track if we've completed the double jump tutorial (L2)
-  private doubleJumpTutorialActive = false; // Track if double jump tutorial is currently visible
-  private prevCanDoubleJump = true; // Track previous frame's double jump state for detection
+  private shownJumpTutorial = false; // Track if we've completed the jump tutorial (Level 1 pit)
+  private jumpTutorialActive = false; // Track if jump tutorial is currently visible
+  private shownLevel1DoubleJumpTutorial = false; // Track if we've completed the second pit tutorial in Level 1
+  private level1DoubleJumpTutorialActive = false; // Track if second pit tutorial is currently visible
   private tutorialDismissTimeout: ReturnType<typeof setTimeout> | null = null; // Track pending dismiss timeout
+  private tutorialDismissCallback: (() => void) | null = null; // Callback after tutorial toast fully dismisses
   private running = false;
   private wasLeftMouseDown = false; // Track previous frame state for grapple
+  private readonly LEVEL_STREAM_BUDGET_MS = 2.0; // Per-frame level streaming budget
   
   // Death plane fade-in state
   private deathFadeInProgress = false;
@@ -234,7 +241,8 @@ export class Game {
     // Level 1's origin is at (1 * LEVEL_SPACING, 0, 0)
     // Body Y = PLAYER_HEIGHT / 2 puts feet on floor (Y = 0), camera at PLAYER_HEIGHT
     const level1OriginX = 1 * LEVEL_SPACING;
-    const startPos = new THREE.Vector3(level1OriginX, PLAYER_HEIGHT / 2, 18);
+    // Keep spawn offset from the back wall consistent after doubling Level 1 length.
+    const startPos = new THREE.Vector3(level1OriginX, PLAYER_HEIGHT / 2, 78);
     this.player = new Player(this.world, this.camera, this.input, startPos);
 
     // Create portal renderer
@@ -247,7 +255,7 @@ export class Game {
     this.levelManager = new LevelManager(this.scene, this.world);
     await this.levelManager.loadLevel(1);
     await this.levelManager.ensureAdjacentLevelsLoaded(1);
-    this.levelManager.processPendingLevelChanges(); // Process immediately at init
+    this.levelManager.processPendingLevelChanges(true); // Process immediately at init
     this.player.currentLevelId = 1;
 
     // Connect portal renderer to level manager for line material resolution updates
@@ -838,6 +846,12 @@ export class Game {
       this.updatePortalGammaMode();
     }
 
+    // Stream pending level build steps with a fixed frame budget
+    if (this.levelManager.updateStreamingLoads(this.LEVEL_STREAM_BUDGET_MS)) {
+      // Re-sync gamma for portals that finished streaming this frame
+      this.updatePortalGammaMode();
+    }
+
     // Level 0 portal stress test controls (must be after physics step)
     if (this.player.currentLevelId === 0) {
       const level0 = this.levelManager.getLevel<Level0>(0);
@@ -986,12 +1000,21 @@ export class Game {
     // Check portal crossings (after physics so crossing detection works correctly)
     this.checkPortalCrossings();
 
+    // Update Level 2 Grapple Gun pickup (spin + touch unlock)
+    this.checkGrappleGunPickup(dt);
+
     // Update grapple visuals AFTER portal crossings so line is correct after teleport
     // Pass dt and timeScale for launch/retract animations to respect slowdown
     this.grappleSystem.update(this.player.position, this.camera, dt, timeScale);
 
-    // Check for double jump tutorial trigger in Level 2
-    this.checkDoubleJumpTutorial();
+    // Check for jump tutorial trigger in Level 1
+    this.checkJumpTutorial();
+
+    // Level 2 portal-jump trigger (no tutorial text)
+    this.checkLevel2PortalJumpTrigger();
+
+    // Complete grapple tutorial only after maintaining a connected grapple for a short duration
+    this.checkGrappleTutorialProgress(frameDelta / 1000);
 
     // Check for slowdown tutorial trigger in Level 3
     this.checkSlowdownTutorial();
@@ -1086,6 +1109,11 @@ export class Game {
   private handleGrapple(): void {
     const isLeftMouseDown = this.input.isLeftMouseDown();
     const rangeMultiplier = this.isSlowdown ? this.SLOWDOWN_RANGE_MULTIPLIER : 1.0;
+
+    if (!this.isGrappleUnlocked) {
+      this.wasLeftMouseDown = isLeftMouseDown;
+      return;
+    }
     
     // Fire grapple on left mouse press (not hold)
     if (isLeftMouseDown && !this.wasLeftMouseDown && this.input.isLocked) {
@@ -1095,12 +1123,6 @@ export class Game {
         const didFire = this.grappleSystem.fire(this.camera, portals, rangeMultiplier);
         
         if (didFire) {
-          // Complete grapple tutorial if shown
-          if (this.shownGrappleTutorial && !this.hasPlayerGrappled) {
-            this.hasPlayerGrappled = true;
-            this.completeTutorial();
-          }
-          
           // Start swing physics - transfers current velocity to swing system
           this.player.startSwinging();
           // Reset double jump when grapple connects
@@ -1119,6 +1141,56 @@ export class Game {
     }
     
     this.wasLeftMouseDown = isLeftMouseDown;
+  }
+
+  private checkGrappleGunPickup(dt: number): void {
+    const level2 = this.levelManager.getLevel<Level2>(2);
+    if (!level2) return;
+
+    // Keep Level 2 pickup state consistent with global grapple unlock state.
+    level2.setGrappleGunCollected(this.isGrappleUnlocked);
+    level2.updatePortalPracticeReveal(dt);
+
+    if (this.isGrappleUnlocked) return;
+
+    const pickedUp = level2.updateGrappleGun(this.player.position, dt);
+    if (!pickedUp) return;
+
+    this.isGrappleUnlocked = true;
+    level2.setGrappleGunCollected(true);
+
+    this.showTutorial('Grapple Gun acquired!', { variant: 'item-unlock' });
+    this.dismissSignpost();
+    this.completeTutorial({
+      delayMs: 1300,
+      applySuccessStyle: false,
+      onHidden: () => this.showGrappleTutorialInLevel2(),
+    });
+  }
+
+  private showGrappleTutorialInLevel2(): void {
+    if (!this.isGrappleUnlocked || this.player.currentLevelId !== 2 || this.shownGrappleTutorial) return;
+    this.shownGrappleTutorial = true;
+    this.grappleTutorialActive = true;
+    this.grappleTutorialConnectedTime = 0;
+    this.showTutorial('Click to grapple!');
+    this.dismissSignpost();
+  }
+
+  private checkGrappleTutorialProgress(dtSec: number): void {
+    if (!this.grappleTutorialActive) return;
+
+    if (this.grappleSystem.isActive()) {
+      this.grappleTutorialConnectedTime += dtSec;
+      if (!this.hasPlayerGrappled && this.grappleTutorialConnectedTime >= 0.5) {
+        this.hasPlayerGrappled = true;
+        this.grappleTutorialActive = false;
+        this.completeTutorial();
+      }
+      return;
+    }
+
+    this.grappleTutorialConnectedTime = 0;
   }
 
   /**
@@ -1239,12 +1311,6 @@ export class Game {
           this.levelManager.ensureAdjacentLevelsLoaded(newLevelId);
           this.levelManager.processPendingLevelChanges();
 
-          // Show grapple tutorial when entering Level 3
-          if (newLevelId === 3 && !this.shownGrappleTutorial) {
-            this.shownGrappleTutorial = true;
-            this.showTutorial('Click to grapple!');
-            this.dismissSignpost(); // Only one message at a time
-          }
         }
 
         // Check for slowdown tutorial trigger in Level 3 (halfway point)
@@ -1267,53 +1333,70 @@ export class Game {
   }
 
   /**
-   * Check if player has reached the double jump tutorial trigger in Level 2
+   * Check if player has reached the jump tutorial trigger in Level 1
    */
-  private checkDoubleJumpTutorial(): void {
-    // Detect double jump: canDoubleJump went from true to false
-    const currentCanDoubleJump = this.player.canDoubleJump;
-    const didDoubleJump = this.prevCanDoubleJump && !currentCanDoubleJump;
-    this.prevCanDoubleJump = currentCanDoubleJump;
-    
-    // Complete tutorial if player double jumped while it's active
-    if (this.doubleJumpTutorialActive && didDoubleJump) {
-      this.doubleJumpTutorialActive = false;
-      this.shownDoubleJumpTutorial = true;
+  private checkJumpTutorial(): void {
+    // Dismiss tutorial if player leaves Level 1 while it's active
+    if ((this.jumpTutorialActive || this.level1DoubleJumpTutorialActive) && this.player.currentLevelId !== 1) {
+      this.jumpTutorialActive = false;
+      this.level1DoubleJumpTutorialActive = false;
+      this.clearTutorialDismissTimeout();
+      this.tutorialText.classList.remove('visible');
+      this.tutorialText.classList.remove('item-unlock-visible');
+      return;
+    }
+
+    if (this.player.currentLevelId !== 1) return;
+
+    const level1 = this.levelManager.getLevel<Level1>(1);
+    if (!level1) return;
+
+    if (!this.shownJumpTutorial) {
+      // Complete tutorial only when player has crossed fully past the pit
+      if (this.jumpTutorialActive && level1.hasClearedJumpPit(this.player.position.z)) {
+        this.jumpTutorialActive = false;
+        this.shownJumpTutorial = true;
+        this.completeTutorial();
+        return;
+      }
+
+      // Show while approaching the pit; do not dismiss on key press
+      if (!this.jumpTutorialActive && level1.isAtJumpTutorialTrigger(this.player.position.z)) {
+        this.jumpTutorialActive = true;
+        this.showTutorial('Jump with SPACE');
+        this.dismissSignpost(); // Only one message at a time
+      }
+      return;
+    }
+
+    if (this.shownLevel1DoubleJumpTutorial) return;
+
+    if (this.level1DoubleJumpTutorialActive && level1.hasClearedDoubleJumpPit(this.player.position.z)) {
+      this.level1DoubleJumpTutorialActive = false;
+      this.shownLevel1DoubleJumpTutorial = true;
       this.completeTutorial();
       return;
     }
-    
-    // Dismiss tutorial if player leaves Level 2 while it's active
-    if (this.doubleJumpTutorialActive && this.player.currentLevelId !== 2) {
-      this.doubleJumpTutorialActive = false;
-      if (this.tutorialDismissTimeout) {
-        clearTimeout(this.tutorialDismissTimeout);
-        this.tutorialDismissTimeout = null;
-      }
-      this.tutorialText.classList.remove('visible');
-      return;
+
+    if (!this.level1DoubleJumpTutorialActive && level1.isAtDoubleJumpTutorialTrigger(this.player.position.z)) {
+      this.level1DoubleJumpTutorialActive = true;
+      this.showTutorial('Double jump!');
+      this.dismissSignpost(); // Only one message at a time
     }
-    
-    // Only check trigger zone in Level 2
+  }
+
+  /**
+   * Trigger Level 2's exit portal jump when player reaches the trigger zone.
+   * No tutorial prompt is shown.
+   */
+  private checkLevel2PortalJumpTrigger(): void {
     if (this.player.currentLevelId !== 2) return;
-    
+
     const level2 = this.levelManager.getLevel<Level2>(2);
     if (!level2) return;
-    
-    // Check if player has reached the halfway point
-    if (level2.isAtDoubleJumpTutorialTrigger(this.player.position.z)) {
-      // Always trigger the portal jump when reaching the zone (resets on level reload)
-      if (!level2.hasExitPortalJumped()) {
-        level2.triggerExitPortalJump();
-      }
-      
-      // Only show the tutorial text once (never again after completed)
-      if (!this.shownDoubleJumpTutorial && !this.doubleJumpTutorialActive) {
-        this.doubleJumpTutorialActive = true;
-        this.showTutorial('Use SPACE to double jump!');
-        this.dismissSignpost(); // Only one message at a time
-        // No auto-dismiss - stays until player double jumps or leaves Level 2
-      }
+
+    if (level2.isAtDoubleJumpTutorialTrigger(this.player.position.z) && !level2.hasExitPortalJumped()) {
+      level2.triggerExitPortalJump();
     }
   }
 
@@ -1324,11 +1407,9 @@ export class Game {
     // Dismiss tutorial if player leaves Level 3 while it's active
     if (this.slowdownTutorialActive && this.player.currentLevelId !== 3) {
       this.slowdownTutorialActive = false;
-      if (this.tutorialDismissTimeout) {
-        clearTimeout(this.tutorialDismissTimeout);
-        this.tutorialDismissTimeout = null;
-      }
+      this.clearTutorialDismissTimeout();
       this.tutorialText.classList.remove('visible');
+      this.tutorialText.classList.remove('item-unlock-visible');
       return;
     }
     
@@ -1384,14 +1465,12 @@ export class Game {
         // Apply the signpost's accent color as a CSS variable
         if (nearestSignpostColor !== null) {
           const colorHex = '#' + nearestSignpostColor.toString(16).padStart(6, '0');
-          this.signpostMessage.style.setProperty('--signpost-color', colorHex);
+        this.signpostMessage.style.setProperty('--signpost-color', colorHex);
         }
         // Dismiss tutorial when showing signpost (only one message at a time)
-        if (this.tutorialDismissTimeout) {
-          clearTimeout(this.tutorialDismissTimeout);
-          this.tutorialDismissTimeout = null;
-        }
+        this.clearTutorialDismissTimeout();
         this.tutorialText.classList.remove('visible');
+        this.tutorialText.classList.remove('item-unlock-visible');
       } else {
         this.signpostMessage.classList.remove('visible');
         this.signpostMessage.classList.remove('signpost-style');
@@ -1409,34 +1488,65 @@ export class Game {
     }
   }
 
-  /**
-   * Show a tutorial message, clearing any pending dismiss timeout
-   */
-  private showTutorial(message: string): void {
-    // Clear any pending dismiss timeout from a previous tutorial
+  private clearTutorialDismissTimeout(): void {
     if (this.tutorialDismissTimeout) {
       clearTimeout(this.tutorialDismissTimeout);
       this.tutorialDismissTimeout = null;
     }
+    this.tutorialDismissCallback = null;
+  }
+
+  /**
+   * Show a tutorial message, clearing any pending dismiss timeout
+   */
+  private showTutorial(message: string, options?: { variant?: 'default' | 'item-unlock' }): void {
+    this.clearTutorialDismissTimeout();
+    const variant = options?.variant ?? 'default';
+    const showClass = variant === 'item-unlock' ? 'item-unlock-visible' : 'visible';
+    const wasVisible = this.tutorialText.classList.contains('visible') || this.tutorialText.classList.contains('item-unlock-visible');
+    this.tutorialText.classList.remove('visible');
+    this.tutorialText.classList.remove('item-unlock-visible');
     this.tutorialText.classList.remove('success');
+    this.tutorialText.classList.remove('item-unlock');
+    if (variant === 'item-unlock') {
+      this.tutorialText.classList.add('item-unlock');
+    }
     this.tutorialText.textContent = message;
-    this.tutorialText.classList.add('visible');
+    if (wasVisible) {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => this.tutorialText.classList.add(showClass));
+      });
+    } else {
+      requestAnimationFrame(() => this.tutorialText.classList.add(showClass));
+    }
   }
 
   /**
    * Complete a tutorial with success animation, then dismiss after delay
    */
-  private completeTutorial(): void {
-    // Clear any existing timeout first
-    if (this.tutorialDismissTimeout) {
-      clearTimeout(this.tutorialDismissTimeout);
+  private completeTutorial(options?: {
+    delayMs?: number;
+    applySuccessStyle?: boolean;
+    onHidden?: () => void;
+  }): void {
+    this.clearTutorialDismissTimeout();
+    if (options?.applySuccessStyle ?? true) {
+      this.tutorialText.classList.add('success');
     }
-    this.tutorialText.classList.add('success');
+    this.tutorialDismissCallback = options?.onHidden ?? null;
     this.tutorialDismissTimeout = setTimeout(() => {
       this.tutorialText.classList.remove('visible');
-      this.tutorialText.classList.remove('success');
-      this.tutorialDismissTimeout = null;
-    }, 1200);
+      this.tutorialText.classList.remove('item-unlock-visible');
+      const callback = this.tutorialDismissCallback;
+      this.tutorialDismissCallback = null;
+      // Let exit animation finish before cleanup and follow-up toast.
+      this.tutorialDismissTimeout = setTimeout(() => {
+        this.tutorialText.classList.remove('success');
+        this.tutorialText.classList.remove('item-unlock');
+        this.tutorialDismissTimeout = null;
+        if (callback) callback();
+      }, 520);
+    }, options?.delayMs ?? 1200);
   }
 
   private updateHUD(): void {
@@ -1453,7 +1563,9 @@ export class Game {
         return val.toFixed(decimals);
       };
 
-      const grappleStatus = this.grappleSystem.isActive() 
+      const grappleStatus = !this.isGrappleUnlocked
+        ? 'LOCKED'
+        : this.grappleSystem.isActive() 
         ? `GRAPPLING (${this.grappleSystem.getDistanceToTarget(this.player.position).toFixed(1)}m)`
         : 'Ready';
 
@@ -1563,7 +1675,7 @@ export class Game {
     // Update grapple range indicator (uses extended range during slowdown)
     const rangeMultiplier = this.isSlowdown ? this.SLOWDOWN_RANGE_MULTIPLIER : 1.0;
     const allPortals = this.levelManager.getAllPortals();
-    if (this.grappleSystem.hasTargetInRange(this.camera, allPortals, rangeMultiplier)) {
+    if (this.isGrappleUnlocked && this.grappleSystem.hasTargetInRange(this.camera, allPortals, rangeMultiplier)) {
       this.grappleIndicator.classList.add('in-range');
     } else {
       this.grappleIndicator.classList.remove('in-range');

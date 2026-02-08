@@ -20,6 +20,8 @@ export class LevelManager {
   
   // Deferred level changes to avoid modifying physics during step
   private pendingLevelChange: number | null = null;
+  private streamingLevelLoads: Set<number> = new Set();
+  private streamLoadsEnabled = true;
   
   // Current render resolution for LineMaterial (updated on resize)
   private currentResolution = { width: window.innerWidth, height: window.innerHeight };
@@ -59,7 +61,7 @@ export class LevelManager {
       return true; // Already loaded
     }
 
-    level.load(this.scene, this.world);
+    level.loadWithOptions(this.scene, this.world, false);
     this.loadedLevels.add(levelId);
     
     // Link portals after loading
@@ -81,6 +83,7 @@ export class LevelManager {
 
     level.unload(this.scene, this.world);
     this.loadedLevels.delete(levelId);
+    this.streamingLevelLoads.delete(levelId);
     
     return true;
   }
@@ -97,11 +100,11 @@ export class LevelManager {
    * Process any pending level changes (call AFTER world.step())
    * @returns true if any levels were loaded/unloaded
    */
-  processPendingLevelChanges(): boolean {
+  processPendingLevelChanges(forceImmediate: boolean = false): boolean {
     if (this.pendingLevelChange !== null) {
       const levelId = this.pendingLevelChange;
       this.pendingLevelChange = null;
-      this.ensureLinkedLevelsLoadedImmediate(levelId);
+      this.ensureLinkedLevelsLoadedImmediate(levelId, forceImmediate);
       return true;
     }
     return false;
@@ -120,7 +123,7 @@ export class LevelManager {
    * Immediate version - actually performs the level loading/unloading
    * Should only be called when physics is not being stepped
    */
-  private ensureLinkedLevelsLoadedImmediate(currentLevelId: number): void {
+  private ensureLinkedLevelsLoadedImmediate(currentLevelId: number, forceImmediate: boolean = false): void {
     const shouldBeLoaded = new Set<number>();
     
     // Current level must be loaded
@@ -152,7 +155,7 @@ export class LevelManager {
     // Load new linked levels
     for (const id of shouldBeLoaded) {
       if (!this.loadedLevels.has(id) && this.levels.has(id)) {
-        this.loadLevelImmediate(id);
+        this.loadLevelImmediate(id, !forceImmediate && this.streamLoadsEnabled);
       }
     }
 
@@ -165,9 +168,9 @@ export class LevelManager {
   }
 
   /**
-   * Immediate level load (synchronous)
+   * Immediate level load (synchronous) or streamed load (time-bounded)
    */
-  private loadLevelImmediate(levelId: number): boolean {
+  private loadLevelImmediate(levelId: number, streaming: boolean = false): boolean {
     const level = this.levels.get(levelId);
     if (!level) {
       console.warn(`Level ${levelId} not found`);
@@ -178,17 +181,55 @@ export class LevelManager {
       return true; // Already loaded
     }
 
-    level.load(this.scene, this.world);
+    level.loadWithOptions(this.scene, this.world, streaming);
     this.loadedLevels.add(levelId);
+    if (streaming && level.loading) {
+      this.streamingLevelLoads.add(levelId);
+    } else {
+      this.streamingLevelLoads.delete(levelId);
+    }
     
     // Apply current render resolution to the newly loaded level
     // This ensures LineMaterial uses correct resolution for line width calculation
     level.onResize(this.currentResolution.width, this.currentResolution.height);
     
-    // Link portals after loading
+    // Link portals after loading begins. New links from streamed steps are resolved in updateStreamingLoads.
     this.linkPortals();
     
     return true;
+  }
+
+  /**
+   * Stream queued level loads with a frame-time budget.
+   * Returns true if any streamed level finished this tick.
+   */
+  updateStreamingLoads(totalBudgetMs: number): boolean {
+    if (this.streamingLevelLoads.size === 0 || totalBudgetMs <= 0) return false;
+
+    const start = performance.now();
+    let completedAny = false;
+
+    for (const levelId of Array.from(this.streamingLevelLoads)) {
+      const elapsed = performance.now() - start;
+      const remaining = totalBudgetMs - elapsed;
+      if (remaining <= 0) break;
+
+      const level = this.levels.get(levelId);
+      if (!level) {
+        this.streamingLevelLoads.delete(levelId);
+        continue;
+      }
+
+      const done = level.processStreamingLoad(remaining);
+      if (done) {
+        this.streamingLevelLoads.delete(levelId);
+        completedAny = true;
+        level.onResize(this.currentResolution.width, this.currentResolution.height);
+        this.linkPortals();
+      }
+    }
+
+    return completedAny;
   }
 
   /**

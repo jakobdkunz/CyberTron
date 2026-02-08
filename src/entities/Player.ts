@@ -170,7 +170,10 @@ export class Player {
    * Constrains position to rope length, converts velocity to tangential
    * RESPECTS COLLISION - slides along surfaces instead of going through them
    */
-  applyRopeConstraint(anchorPoint: THREE.Vector3, ropeLength: number): void {
+  applyRopeConstraint(
+    anchorPoint: THREE.Vector3,
+    ropeLength: number,
+  ): void {
     const currentPos = this.camera.position.clone();
     const toAnchor = anchorPoint.clone().sub(currentPos);
     const currentDistance = toAnchor.length();
@@ -208,7 +211,7 @@ export class Player {
           z: bodyPos.z + corrected.z,
         }, true);
         this.updateCameraFromBody();
-        
+
         // If the rope constraint was blocked by a surface (ceiling/wall), cancel velocity in that direction
         // This prevents getting stuck pushing against surfaces
         const correctedLen = Math.sqrt(corrected.x ** 2 + corrected.y ** 2 + corrected.z ** 2);
@@ -815,6 +818,7 @@ export class Player {
     // Transfer velocity (already in units/sec)
     this.horizontalVelocity.set(newVelocity.x, 0, newVelocity.z);
     this.verticalVelocity = newVelocity.y;
+    this.isGrounded = false; // Re-evaluate grounded state after teleport at destination
 
     // Update camera immediately
     this.updateCameraFromBody();

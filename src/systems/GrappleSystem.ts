@@ -1934,8 +1934,11 @@ export class GrappleSystem {
     }
     
     // Find closest non-portal intersection
+    // NOTE: Three's LineSegments2 raycast path does not clamp by raycaster.far,
+    // so we must enforce range here to prevent far-away edge lines from being grappable.
     let closestHit: THREE.Intersection | null = null;
     for (const hit of intersections) {
+      if (!Number.isFinite(hit.distance) || hit.distance > maxDistance) continue;
       // Skip portal meshes, particles, and grapple visuals
       if (hit.object.userData.isPortal) continue;
       if (hit.object.userData.isGrappleVisual) continue;

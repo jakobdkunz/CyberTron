@@ -19,10 +19,24 @@ export class Level2 extends LevelChunk {
   private lineMaterials: LineMaterial[] = [];
   private exitPortal: Portal | null = null;
   private exitPortalJumped = false;
+  private grappleGun: THREE.Group | null = null;
+  private grappleGunSpinPivot: THREE.Group | null = null;
+  private grappleGunVolumeShells: THREE.Mesh[] = [];
+  private grappleGunPulseRings: THREE.Mesh[] = [];
+  private portalPracticeBlocks: THREE.Object3D[] = [];
+  private portalPracticeBodies: RAPIER.RigidBody[] = [];
+  private portalPracticeBaseY: number[] = [];
+  private portalPracticeRevealDelays: number[] = [];
+  private portalPracticeRevealActive = false;
+  private portalPracticeRevealTime = 0;
+  private portalPracticeHiddenY: number[] = [];
+  private grappleGunCollected = false;
+  private grappleGunAnimTime = 0;
   
   // Tutorial trigger - Z position (in local coords) where double jump tutorial shows
   private readonly DOUBLE_JUMP_TUTORIAL_Z = 0; // Halfway point
   private readonly EXIT_PORTAL_JUMP_HEIGHT = 3; // How high the portal jumps (requires double jump)
+  private readonly GRAPPLE_GUN_PICKUP_RADIUS = 1.8;
 
   constructor() {
     super(2); // Level ID 2 (Tron Grid Arena)
@@ -35,7 +49,30 @@ export class Level2 extends LevelChunk {
     this.lineMaterials = [];
     this.exitPortal = null;
     this.exitPortalJumped = false; // Reset so portal can jump again when level reloads
+    this.disposeGrappleGun(scene);
+    this.portalPracticeBlocks = [];
+    this.portalPracticeBodies = [];
+    this.portalPracticeBaseY = [];
+    this.portalPracticeRevealDelays = [];
+    this.portalPracticeHiddenY = [];
+    this.portalPracticeRevealActive = false;
+    this.portalPracticeRevealTime = 0;
+    this.grappleGunCollected = false;
+    this.grappleGunAnimTime = 0;
     super.unload(scene, world);
+  }
+
+  /**
+   * Keep hidden practice blocks hidden during level culling/visibility toggles.
+   */
+  setObjectsVisible(visible: boolean): void {
+    for (const obj of this.objects) {
+      if (this.portalPracticeBlocks.includes(obj)) {
+        obj.visible = visible && (this.grappleGunCollected || this.portalPracticeRevealActive);
+      } else {
+        obj.visible = visible;
+      }
+    }
   }
 
   /**
@@ -100,10 +137,139 @@ export class Level2 extends LevelChunk {
     return this.exitPortalJumped;
   }
 
+  /**
+   * Persist grapple unlock state to this level's pickup object.
+   * If already unlocked, the pickup stays hidden.
+   */
+  setGrappleGunCollected(collected: boolean): void {
+    const wasCollected = this.grappleGunCollected;
+    this.grappleGunCollected = collected;
+    if (this.grappleGun) {
+      this.grappleGun.visible = !collected;
+    }
+    if (!collected) {
+      this.portalPracticeRevealActive = false;
+      this.portalPracticeRevealTime = 0;
+      this.setPortalPracticeBlocksVisible(false);
+      this.resetPortalPracticeTransforms();
+      return;
+    }
+
+    if (!wasCollected && collected) {
+      this.startPortalPracticeReveal();
+      return;
+    }
+
+    // Preserve in-progress reveal animation; don't snap to final transform each frame.
+    if (this.portalPracticeRevealActive) return;
+
+    this.setPortalPracticeBlocksVisible(true);
+    this.resetPortalPracticeTransforms();
+  }
+
+  /**
+   * Update collectible animation and check touch pickup.
+   * Returns true only on the frame the player collects it.
+   */
+  updateGrappleGun(playerPos: THREE.Vector3, dt: number): boolean {
+    if (!this.grappleGun || this.grappleGunCollected) return false;
+
+    this.grappleGunAnimTime += dt;
+    if (this.grappleGunSpinPivot) {
+      const spinPivot = this.grappleGunSpinPivot;
+      const baseGunY = spinPivot.userData.baseY as number;
+      spinPivot.rotation.y += dt * 0.85;
+      spinPivot.position.y = baseGunY + Math.sin(this.grappleGunAnimTime * 2.0) * 0.08;
+    }
+
+    for (let i = 0; i < this.grappleGunVolumeShells.length; i++) {
+      const shell = this.grappleGunVolumeShells[i];
+      const phase = this.grappleGunAnimTime * (1.0 + i * 0.18) + i * 0.7;
+      const pulse = 0.95 + Math.sin(phase) * 0.2;
+      shell.scale.set(pulse, pulse, pulse);
+      shell.rotation.y += dt * (0.2 + i * 0.08);
+      const shellMat = shell.material as THREE.MeshBasicMaterial;
+      shellMat.opacity = 0.12 + Math.sin(phase + 0.8) * 0.05;
+    }
+
+    for (let i = 0; i < this.grappleGunPulseRings.length; i++) {
+      const ring = this.grappleGunPulseRings[i];
+      const phase = (this.grappleGunAnimTime * 0.7 + i * 0.5) % 1;
+      const scale = 0.9 + phase * 2.0;
+      ring.scale.set(scale, scale, scale);
+      const ringMat = ring.material as THREE.MeshBasicMaterial;
+      ringMat.opacity = (1 - phase) * 0.3;
+      ring.position.y = 0.35 + phase * 2.2;
+    }
+
+    const pickupCenter = new THREE.Vector3();
+    if (this.grappleGunSpinPivot) {
+      this.grappleGunSpinPivot.getWorldPosition(pickupCenter);
+    } else {
+      this.grappleGun.getWorldPosition(pickupCenter);
+    }
+
+    if (playerPos.distanceTo(pickupCenter) <= this.GRAPPLE_GUN_PICKUP_RADIUS) {
+      this.grappleGunCollected = true;
+      this.grappleGun.visible = false;
+      this.startPortalPracticeReveal();
+      return true;
+    }
+
+    return false;
+  }
+
+  /**
+   * Play the staged reveal animation for portal practice blocks.
+   */
+  updatePortalPracticeReveal(dt: number): void {
+    if (!this.portalPracticeRevealActive) return;
+
+    this.portalPracticeRevealTime += dt;
+    const revealDuration = 0.9;
+    let finishedCount = 0;
+
+    for (let i = 0; i < this.portalPracticeBlocks.length; i++) {
+      const block = this.portalPracticeBlocks[i];
+      const delay = this.portalPracticeRevealDelays[i] ?? 0;
+      const tRaw = (this.portalPracticeRevealTime - delay) / revealDuration;
+      const t = Math.max(0, Math.min(1, tRaw));
+
+      if (tRaw <= 0) continue;
+
+      // Ease-out-back for a playful pop-in overshoot.
+      const c1 = 1.70158;
+      const c3 = c1 + 1;
+      const pop = 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+      const scale = Math.max(0.001, pop);
+      block.scale.setScalar(scale);
+
+      const baseY = this.portalPracticeBaseY[i] ?? block.position.y;
+      const hiddenY = this.portalPracticeHiddenY[i] ?? (baseY - 2.2);
+      const rise = hiddenY + (baseY - hiddenY) * t;
+      const bounce = Math.sin(t * Math.PI) * 0.7 * (1 - t * 0.25);
+      block.position.y = rise + bounce;
+      block.rotation.y += dt * (0.7 + i * 0.09);
+
+      const body = this.portalPracticeBodies[i];
+      if (body && !body.isEnabled() && t >= 0.72) {
+        body.setEnabled(true);
+      }
+
+      if (t >= 1) finishedCount++;
+    }
+
+    if (finishedCount >= this.portalPracticeBlocks.length) {
+      this.portalPracticeRevealActive = false;
+      this.setPortalPracticeBlocksVisible(true);
+      this.resetPortalPracticeTransforms();
+    }
+  }
+
   protected build(scene: THREE.Scene, world: RAPIER.World): void {
     // Room dimensions
     const roomWidth = 80;
-    const roomDepth = 120;
+    const roomDepth = 220;
     const roomHeight = 25;
 
     // Colors from the Tron image
@@ -112,52 +278,317 @@ export class Level2 extends LevelChunk {
     const darkTeal = 0x020608;
     const deepNavy = 0x010406;
 
-    // === FLOOR ===
-    this.createTronFloor(scene, world, roomWidth, roomDepth, cyanGlow, deepNavy);
+    this.enqueueBuildStep(() => {
+      // === FLOOR ===
+      this.createTronFloor(scene, world, roomWidth, roomDepth, cyanGlow, deepNavy);
+    });
 
-    // === CEILING with grid ===
-    this.createGridCeiling(scene, roomWidth, roomDepth, roomHeight, cyanGlow, darkTeal);
+    this.enqueueBuildStep(() => {
+      // === CEILING with grid ===
+      this.createGridCeiling(scene, roomWidth, roomDepth, roomHeight, cyanGlow, darkTeal);
+    });
 
-    // === ANGULAR WALLS ===
-    this.createAngularWalls(scene, world, roomWidth, roomDepth, roomHeight, yellowOrange, darkTeal);
+    this.enqueueBuildStep(() => {
+      // === ANGULAR WALLS ===
+      this.createAngularWalls(scene, world, roomWidth, roomDepth, roomHeight, yellowOrange, darkTeal);
+    });
 
-    // === BACK WALL (far end of corridor) ===
-    this.createBackWall(scene, world, roomWidth, roomDepth, roomHeight, yellowOrange, darkTeal);
+    this.enqueueBuildStep(() => {
+      // === BACK WALL (far end of corridor) ===
+      this.createBackWall(scene, world, roomWidth, roomDepth, roomHeight, yellowOrange, darkTeal);
+    });
 
-    // === ENTRY PORTAL from Hub (Level 1) ===
-    const entryZ = roomDepth / 2 - 5;
-    
-    // Large portal radius to match Level 1's portal
-    const mainPortalRadius = 3.5;
+    this.enqueueBuildStep(() => {
+      // === ENTRY PORTAL from Hub (Level 1) ===
+      const entryZ = roomDepth / 2 - 5;
 
-    // Entry portal (cyan) - links back to Hub - large and prominent
-    this.addPortal(
-      scene, world,
-      new THREE.Vector3(0, mainPortalRadius, entryZ),
-      new THREE.Euler(0, Math.PI, 0), // Facing into level (-Z)
-      cyanGlow,
-      { destinationLevelId: 1, radius: mainPortalRadius }
-    );
+      // Large portal radius to match Level 1's portal
+      const mainPortalRadius = 3.5;
 
-    // === EXIT PORTAL to Level 3 (Grapple Tutorial) ===
-    // Positioned at the far end of the arena
-    const exitZ = -roomDepth / 2 + 15;
-    const exitPortalRadius = 3.75; // 50% larger than standard
-    this.exitPortal = this.addPortal(
-      scene, world,
-      new THREE.Vector3(0, exitPortalRadius, exitZ),
-      new THREE.Euler(0, 0, 0), // Facing player (+Z)
-      0x00ff88, // Green for progression
-      { 
-        destinationLevelId: 3, 
-        radius: exitPortalRadius,
-        expansionDistance: 90, // Triple the default (30 * 3) - visible from far away
+      // Entry portal (cyan) - links back to Hub - large and prominent
+      this.addPortal(
+        scene, world,
+        new THREE.Vector3(0, mainPortalRadius + 1.1, entryZ),
+        new THREE.Euler(0, Math.PI, 0), // Facing into level (-Z)
+        cyanGlow,
+        { destinationLevelId: 1, radius: mainPortalRadius }
+      );
+    });
+
+    this.enqueueBuildStep(() => {
+      // === EXIT PORTAL to Level 3 (Grapple Tutorial) ===
+      // Positioned at the far end of the arena
+      const exitZ = -roomDepth / 2 + 15;
+      const exitPortalRadius = 3.75; // 50% larger than standard
+      this.exitPortal = this.addPortal(
+        scene, world,
+        new THREE.Vector3(0, exitPortalRadius - 1, exitZ),
+        new THREE.Euler(0, 0, 0), // Facing player (+Z)
+        0x00ff88, // Green for progression
+        {
+          destinationLevelId: 3,
+          radius: exitPortalRadius,
+          expansionDistance: 90, // Triple the default (30 * 3) - visible from far away
+        }
+      );
+    });
+
+    this.enqueueBuildStep(() => {
+      // === CENTER STRUCTURE (the dark shape in the distance) ===
+      // Created after exit portal so we can link its edge lines
+      if (this.exitPortal) {
+        this.createCenterStructure(scene, world, roomDepth, darkTeal, cyanGlow, this.exitPortal);
       }
-    );
+    });
 
-    // === CENTER STRUCTURE (the dark shape in the distance) ===
-    // Created after exit portal so we can link its edge lines
-    this.createCenterStructure(scene, world, roomDepth, darkTeal, cyanGlow, this.exitPortal);
+    this.enqueueBuildStep(() => {
+      // === GRAPPLE GUN PICKUP ===
+      this.createGrappleGunPickup(scene);
+    });
+
+    this.enqueueBuildStep(() => {
+      // === FLOATING PORTAL PRACTICE BLOCKS (after grapple pickup) ===
+      this.createPortalPracticeBlocks(scene, world);
+    });
+  }
+
+  private createGrappleGunPickup(scene: THREE.Scene): void {
+    if (this.grappleGun) return;
+
+    const pickup = new THREE.Group();
+
+    const pedestalBaseMat = new THREE.MeshBasicMaterial({ color: 0x111822 });
+    const pedestalTrimMat = new THREE.MeshBasicMaterial({ color: 0x273849 });
+    const gunDarkMat = new THREE.MeshBasicMaterial({ color: 0x1a2029 });
+    const gunBodyMat = new THREE.MeshBasicMaterial({ color: 0x303947 });
+    const gunFillMat = new THREE.MeshBasicMaterial({ color: 0x425266 });
+    const gunSteelMat = new THREE.MeshBasicMaterial({ color: 0x657588 });
+    const pulseMat = new THREE.MeshBasicMaterial({
+      color: 0xffaa33,
+      transparent: true,
+      opacity: 0.25,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
+    // Short pedestal
+    const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(1.04, 1.16, 0.38, 18), pedestalBaseMat);
+    pedestal.position.y = 0.19;
+    pickup.add(pedestal);
+
+    const pedestalTop = new THREE.Mesh(new THREE.CylinderGeometry(0.88, 0.94, 0.08, 18), pedestalTrimMat);
+    pedestalTop.position.y = 0.42;
+    pickup.add(pedestalTop);
+
+    const pedestalBand = new THREE.Mesh(new THREE.TorusGeometry(0.96, 0.016, 8, 28), pulseMat.clone());
+    pedestalBand.position.y = 0.38;
+    pedestalBand.rotation.x = Math.PI / 2;
+    pickup.add(pedestalBand);
+
+    this.grappleGunPulseRings = [];
+    for (let i = 0; i < 2; i++) {
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.84, 1.04, 28), pulseMat.clone());
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.45 + i * 0.8;
+      pickup.add(ring);
+      this.grappleGunPulseRings.push(ring);
+    }
+
+    // Localized volumetric aura around the gun
+    this.grappleGunVolumeShells = [];
+    for (let i = 0; i < 3; i++) {
+      const shellMat = new THREE.MeshBasicMaterial({
+        color: i === 0 ? 0xffcc66 : i === 1 ? 0xffaa33 : 0xff7a1a,
+        transparent: true,
+        opacity: 0.13 - i * 0.02,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const shell = new THREE.Mesh(new THREE.IcosahedronGeometry(0.72 + i * 0.24, 1), shellMat);
+      shell.position.set(0.02, 2.4, 0);
+      shell.scale.set(1 + i * 0.08, 1 + i * 0.05, 1 + i * 0.14);
+      pickup.add(shell);
+      this.grappleGunVolumeShells.push(shell);
+    }
+
+    // Gun spin pivot (tilted presentation)
+    const gunSpinPivot = new THREE.Group();
+    gunSpinPivot.position.y = 2.4;
+    gunSpinPivot.rotation.x = -0.2;
+    gunSpinPivot.rotation.z = 0.28;
+    gunSpinPivot.userData.baseY = gunSpinPivot.position.y;
+    pickup.add(gunSpinPivot);
+    this.grappleGunSpinPivot = gunSpinPivot;
+
+    // Gun body (more serious silhouette)
+    const receiver = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.22, 0.25), gunBodyMat);
+    receiver.position.set(0.0, 0.03, 0);
+    gunSpinPivot.add(receiver);
+
+    const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.06, 0.18), gunFillMat);
+    topRail.position.set(0.02, 0.18, 0);
+    gunSpinPivot.add(topRail);
+
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.053, 0.058, 0.92, 14), gunDarkMat);
+    barrel.rotation.z = Math.PI / 2;
+    barrel.position.set(0.87, 0.01, 0);
+    gunSpinPivot.add(barrel);
+
+    const muzzle = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.068, 0.1, 12), gunSteelMat);
+    muzzle.rotation.z = Math.PI / 2;
+    muzzle.position.set(1.36, 0.01, 0);
+    gunSpinPivot.add(muzzle);
+
+    const frontShroud = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.2, 0.24), gunBodyMat);
+    frontShroud.position.set(0.65, 0.0, 0);
+    gunSpinPivot.add(frontShroud);
+
+    const rearBlock = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.23), gunDarkMat);
+    rearBlock.position.set(-0.52, 0.02, 0);
+    gunSpinPivot.add(rearBlock);
+
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.48, 0.18), gunDarkMat);
+    grip.position.set(-0.18, -0.28, 0);
+    grip.rotation.z = 0.36;
+    gunSpinPivot.add(grip);
+
+    const triggerGuard = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.013, 8, 18), gunSteelMat);
+    triggerGuard.position.set(0.0, -0.14, 0);
+    triggerGuard.rotation.y = Math.PI / 2;
+    gunSpinPivot.add(triggerGuard);
+
+    const hookProngTop = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.04, 0.03), gunSteelMat);
+    hookProngTop.position.set(1.23, 0.1, 0);
+    gunSpinPivot.add(hookProngTop);
+
+    const hookProngBottom = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.04, 0.03), gunSteelMat);
+    hookProngBottom.position.set(1.23, -0.08, 0);
+    gunSpinPivot.add(hookProngBottom);
+
+    const sidePanelLeft = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.1, 0.02), gunFillMat);
+    sidePanelLeft.position.set(0.1, 0.01, 0.135);
+    gunSpinPivot.add(sidePanelLeft);
+
+    const sidePanelRight = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.1, 0.02), gunFillMat);
+    sidePanelRight.position.set(0.1, 0.01, -0.135);
+    gunSpinPivot.add(sidePanelRight);
+
+    // Entry portal is at local Z ~= +105. Move pickup to about half the prior distance from entrance.
+    const localPosition = new THREE.Vector3(0, 0, 48);
+    const worldPosition = localPosition.clone().add(this.origin);
+    pickup.position.copy(worldPosition);
+    pickup.visible = !this.grappleGunCollected;
+
+    scene.add(pickup);
+    this.grappleGun = pickup;
+  }
+
+  private disposeGrappleGun(scene: THREE.Scene): void {
+    if (!this.grappleGun) return;
+
+    this.grappleGun.traverse(obj => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      obj.geometry.dispose();
+      if (Array.isArray(obj.material)) {
+        for (const mat of obj.material) mat.dispose();
+      } else {
+        obj.material.dispose();
+      }
+    });
+
+    scene.remove(this.grappleGun);
+    this.grappleGun = null;
+    this.grappleGunSpinPivot = null;
+    this.grappleGunVolumeShells = [];
+    this.grappleGunPulseRings = [];
+  }
+
+  /**
+   * Floating practice targets beyond the grapple pickup so players can test portal placement.
+   */
+  private createPortalPracticeBlocks(scene: THREE.Scene, world: RAPIER.World): void {
+    const magentaEdge = 0xff44aa;
+    const magentaBase = 0x080204;
+    const greenEdge = 0x00ff88;
+    const greenBase = 0x020803;
+    const blocks = [
+      { position: new THREE.Vector3(-16, 3.2, 20), size: 2.2, green: false },
+      { position: new THREE.Vector3(17, 10.8, 8), size: 1.7, green: true },
+      { position: new THREE.Vector3(-19, 6.0, -6), size: 2.4, green: true },
+      { position: new THREE.Vector3(14, 13.2, -20), size: 1.8, green: false },
+      { position: new THREE.Vector3(-12, 8.4, -36), size: 2.1, green: false },
+      { position: new THREE.Vector3(20, 4.6, -52), size: 2.0, green: true },
+      { position: new THREE.Vector3(-18, 12.6, -70), size: 1.6, green: false },
+      { position: new THREE.Vector3(12, 7.1, -86), size: 2.3, green: true },
+    ];
+
+    this.portalPracticeBlocks = [];
+    this.portalPracticeBodies = [];
+    this.portalPracticeBaseY = [];
+    this.portalPracticeRevealDelays = [];
+    this.portalPracticeHiddenY = [];
+    for (let i = 0; i < blocks.length; i++) {
+      const block = blocks[i];
+      const edgeColor = block.green ? greenEdge : magentaEdge;
+      const baseColor = block.green ? greenBase : magentaBase;
+      const tronBlock = createTronBlock(
+        block.position.clone().add(this.origin),
+        new THREE.Vector3(block.size, block.size, block.size),
+        {
+          edgeColor,
+          baseColor,
+          bevelSize: 0.5,
+          world,
+        }
+      );
+      tronBlock.mesh.visible = this.grappleGunCollected;
+      tronBlock.mesh.scale.setScalar(this.grappleGunCollected ? 1 : 0.001);
+      scene.add(tronBlock.mesh);
+      this.objects.push(tronBlock.mesh);
+      this.portalPracticeBlocks.push(tronBlock.mesh);
+      this.portalPracticeBaseY.push(tronBlock.mesh.position.y);
+      this.portalPracticeHiddenY.push(tronBlock.mesh.position.y - 2.2);
+      this.portalPracticeRevealDelays.push(i * 0.18);
+      if (tronBlock.body) {
+        this.bodies.push(tronBlock.body);
+        this.portalPracticeBodies.push(tronBlock.body);
+        tronBlock.body.setEnabled(this.grappleGunCollected);
+      }
+      if (tronBlock.lineMaterials) this.lineMaterials.push(...tronBlock.lineMaterials);
+    }
+  }
+
+  private setPortalPracticeBlocksVisible(visible: boolean): void {
+    for (const block of this.portalPracticeBlocks) {
+      block.visible = visible;
+    }
+    for (const body of this.portalPracticeBodies) {
+      body.setEnabled(visible);
+    }
+  }
+
+  private startPortalPracticeReveal(): void {
+    this.portalPracticeRevealActive = true;
+    this.portalPracticeRevealTime = 0;
+    this.setPortalPracticeBlocksVisible(true);
+    for (let i = 0; i < this.portalPracticeBlocks.length; i++) {
+      const block = this.portalPracticeBlocks[i];
+      block.scale.setScalar(0.001);
+      block.position.y = this.portalPracticeHiddenY[i] ?? (this.portalPracticeBaseY[i] ?? block.position.y);
+      block.rotation.y = 0;
+      const body = this.portalPracticeBodies[i];
+      if (body) body.setEnabled(false);
+    }
+  }
+
+  private resetPortalPracticeTransforms(): void {
+    for (let i = 0; i < this.portalPracticeBlocks.length; i++) {
+      const block = this.portalPracticeBlocks[i];
+      block.scale.setScalar(1);
+      block.position.y = this.portalPracticeBaseY[i] ?? block.position.y;
+    }
   }
 
   /**
@@ -552,7 +983,7 @@ export class Level2 extends LevelChunk {
     // Large central block - positioned right behind the exit portal
     // The +Z face is closest to the portal, so those edges should be excluded
     const centerBlock = createTronBlock(
-      new THREE.Vector3(0, 4, -roomDepth / 2 + 11).add(this.origin),
+      new THREE.Vector3(0, 4, -roomDepth / 2 + 9).add(this.origin),
       new THREE.Vector3(16, 8, 6),
       {
         edgeColor: accentColor,

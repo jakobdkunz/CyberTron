@@ -18,6 +18,8 @@ export abstract class LevelChunk {
   protected portals: Portal[] = [];
   protected signposts: Signpost[] = [];
   protected isLoaded = false;
+  protected isStreamingLoad = false;
+  private buildSteps: Array<() => void> = [];
   
   // Death plane configuration - if set, player respawns when falling below threshold
   protected deathPlane: DeathPlaneConfig | null = null;
@@ -37,10 +39,58 @@ export abstract class LevelChunk {
    * Load this level chunk into the scene
    */
   load(scene: THREE.Scene, world: RAPIER.World): void {
+    this.loadWithOptions(scene, world, false);
+  }
+
+  /**
+   * Load this level chunk into the scene, optionally streaming work across frames.
+   */
+  loadWithOptions(scene: THREE.Scene, world: RAPIER.World, streaming: boolean): void {
     if (this.isLoaded) return;
-    
+
+    this.buildSteps = [];
     this.build(scene, world);
+
+    if (!streaming || this.buildSteps.length === 0) {
+      this.flushBuildSteps();
+      this.isStreamingLoad = false;
+    } else {
+      this.isStreamingLoad = true;
+    }
+
     this.isLoaded = true;
+  }
+
+  /**
+   * Execute queued build work for at most `budgetMs`.
+   * Returns true when level load is fully complete.
+   */
+  processStreamingLoad(budgetMs: number): boolean {
+    if (!this.isLoaded) return true;
+    if (!this.isStreamingLoad) return true;
+
+    const start = performance.now();
+    while (this.buildSteps.length > 0) {
+      const step = this.buildSteps.shift()!;
+      step();
+
+      if (performance.now() - start >= budgetMs) {
+        break;
+      }
+    }
+
+    if (this.buildSteps.length === 0) {
+      this.isStreamingLoad = false;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Check whether this level is still streaming its build steps.
+   */
+  get loading(): boolean {
+    return this.isStreamingLoad;
   }
 
   /**
@@ -83,6 +133,8 @@ export abstract class LevelChunk {
     this.portals = [];
     this.signposts = [];
     this.isLoaded = false;
+    this.isStreamingLoad = false;
+    this.buildSteps = [];
   }
 
   /**
@@ -122,6 +174,24 @@ export abstract class LevelChunk {
    */
   get loaded(): boolean {
     return this.isLoaded;
+  }
+
+  /**
+   * Queue a build step for streaming load. If level is loaded synchronously,
+   * queued steps are flushed immediately at end of load.
+   */
+  protected enqueueBuildStep(step: () => void): void {
+    this.buildSteps.push(step);
+  }
+
+  /**
+   * Execute all queued build steps immediately.
+   */
+  private flushBuildSteps(): void {
+    while (this.buildSteps.length > 0) {
+      const step = this.buildSteps.shift()!;
+      step();
+    }
   }
 
   /**
