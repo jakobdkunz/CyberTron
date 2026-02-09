@@ -60,7 +60,7 @@ export class Game {
   private tutorialDismissCallback: (() => void) | null = null; // Callback after tutorial toast fully dismisses
   private running = false;
   private wasLeftMouseDown = false; // Track previous frame state for grapple
-  private readonly LEVEL_STREAM_BUDGET_MS = 2.0; // Per-frame level streaming budget
+  private readonly LEVEL_STREAM_BUDGET_MS = 2.0; // Per-simulation-tick level streaming budget
   
   // Death plane fade-in state
   private deathFadeInProgress = false;
@@ -76,6 +76,12 @@ export class Game {
   private readonly SLOWDOWN_RECHARGE_THRESHOLD = 0.35; // Must recharge to 25% before using again after depletion
   private slowdownCapacity = 2.5; // Current slowdown capacity (starts full)
   private slowdownExhausted = false; // True when capacity hit 0, must recharge to threshold before use
+
+  // Fixed simulation timing (decoupled from render frame rate)
+  private readonly FIXED_STEP = 1 / 60;
+  private readonly MAX_FRAME_DELTA_SEC = 0.25;
+  private readonly MAX_SIM_STEPS = 8;
+  private simulationAccumulator = 0;
 
   // FPS tracking
   private lastFrameTime = performance.now();
@@ -284,6 +290,8 @@ export class Game {
     this.deathFadeInAlpha = 1.0;
     this.showTutorial('Move with WASD');
 
+    this.lastFrameTime = performance.now();
+    this.simulationAccumulator = 0;
     this.running = true;
     this.animate();
   }
@@ -623,6 +631,7 @@ export class Game {
     // FPS calculation
     const now = performance.now();
     const frameDelta = now - this.lastFrameTime;
+    const frameDeltaSec = Math.min(frameDelta / 1000, this.MAX_FRAME_DELTA_SEC);
     this.lastFrameTime = now;
     this.frameCount++;
     this.fpsUpdateAccum += frameDelta;
@@ -768,6 +777,7 @@ export class Game {
 
     // Skip game updates when paused
     if (this.isPaused) {
+      this.simulationAccumulator = 0;
       return;
     }
 
@@ -775,9 +785,6 @@ export class Game {
     const level5AddPressed = this.input.wasKeyJustPressed('Equal');
     const level5RemovePressed = this.input.wasKeyJustPressed('Minus');
     const level5ToggleShrinkPressed = this.input.wasKeyJustPressed('KeyK');
-
-    const frameStart = performance.now();
-    let t0: number;
 
     // Check for first player movement (tutorial)
     if (!this.hasPlayerMoved) {
@@ -801,7 +808,7 @@ export class Game {
     
     if (this.isSlowdown) {
       // Consume capacity (1 second of capacity per real second of slowdown)
-      this.slowdownCapacity -= frameDelta / 1000;
+      this.slowdownCapacity -= frameDeltaSec;
       if (this.slowdownCapacity <= 0) {
         this.slowdownCapacity = 0;
         this.slowdownExhausted = true; // Must recharge to threshold before using again
@@ -818,7 +825,7 @@ export class Game {
       }
     } else {
       // Recharge capacity when not using slowdown
-      this.slowdownCapacity += (frameDelta / 1000) * this.SLOWDOWN_RECHARGE_RATE;
+      this.slowdownCapacity += frameDeltaSec * this.SLOWDOWN_RECHARGE_RATE;
       if (this.slowdownCapacity > this.SLOWDOWN_MAX_CAPACITY) {
         this.slowdownCapacity = this.SLOWDOWN_MAX_CAPACITY;
       }
@@ -832,29 +839,30 @@ export class Game {
       this.input.setSensitivityMultiplier(1.0);
     }
 
-    // Apply slowdown factor to delta time
-    const baseDt = 1 / 60;
-    const dt = this.isSlowdown ? baseDt * this.SLOWDOWN_FACTOR : baseDt;
-    
-    // Physics timing
-    t0 = performance.now();
-    this.world.step();
-    this.perfStats.physics = performance.now() - t0;
+    const frameStart = performance.now();
+    let t0: number;
+    const timeScale = this.isSlowdown ? this.SLOWDOWN_FACTOR : 1.0;
 
-    // Process any pending level changes AFTER physics step
-    // This prevents modifying physics world during step
-    if (this.levelManager.processPendingLevelChanges()) {
-      // Sync gamma mode for any new portals from loaded levels
-      this.updatePortalGammaMode();
+    // Handle grapple input once per render frame (edge-triggered input state)
+    this.handleGrapple();
+
+    // Run fixed simulation steps independent of render FPS.
+    this.simulationAccumulator += frameDeltaSec;
+    this.perfStats.physics = 0;
+    this.perfStats.particles = 0;
+
+    let simSteps = 0;
+    while (this.simulationAccumulator >= this.FIXED_STEP && simSteps < this.MAX_SIM_STEPS) {
+      this.simulateFixedStep(this.FIXED_STEP, timeScale);
+      this.simulationAccumulator -= this.FIXED_STEP;
+      simSteps++;
+    }
+    if (simSteps === this.MAX_SIM_STEPS) {
+      // Drop excess lag to prevent a spiral-of-death after large frame hitches.
+      this.simulationAccumulator = Math.min(this.simulationAccumulator, this.FIXED_STEP);
     }
 
-    // Stream pending level build steps with a fixed frame budget
-    if (this.levelManager.updateStreamingLoads(this.LEVEL_STREAM_BUDGET_MS)) {
-      // Re-sync gamma for portals that finished streaming this frame
-      this.updatePortalGammaMode();
-    }
-
-    // Level 0 portal stress test controls (must be after physics step)
+    // Level 0 portal stress test controls (after simulation updates)
     if (this.player.currentLevelId === 0) {
       const level0 = this.levelManager.getLevel<Level0>(0);
       if (level0) {
@@ -870,145 +878,6 @@ export class Game {
       }
     }
 
-    // Handle grapple input
-    this.handleGrapple();
-
-    // Check if grappling for physics mode
-    const isGrappling = this.grappleSystem.isActive();
-    const timeScale = this.isSlowdown ? this.SLOWDOWN_FACTOR : 1.0;
-
-    if (isGrappling) {
-      // GRAPPLING: Use pendulum physics
-      const playerPos = this.player.position;
-      const playerSwingVelocity = this.player.getSwingVelocity();
-      const anchorPoint = this.grappleSystem.getAnchorPoint(playerPos);
-      // Use effective rope length - accounts for rope used in through-portal segments
-      const effectiveRopeLength = this.grappleSystem.getEffectiveRopeLength();
-      
-      // Get portal centering assist (helps player glide through portal center)
-      // Pass velocity for anticipatory correction when approaching at an angle
-      let centeringAssist = this.grappleSystem.getPortalCenteringAssist(playerPos, playerSwingVelocity);
-      
-      // If grapple goes through a portal but centeringAssist failed, create one with centering
-      const grapplePortal = this.grappleSystem.getFirstPortal();
-      if (grapplePortal && !centeringAssist) {
-        const portalCenter = grapplePortal.mesh.position;
-        const portalNormal = grapplePortal.getNormal();
-        const portalRadius = grapplePortal.radius;
-        
-        // Calculate lateral offset from portal center
-        const toPlayer = playerPos.clone().sub(portalCenter);
-        const distAlongNormal = toPlayer.dot(portalNormal);
-        const lateralOffset = toPlayer.clone().sub(portalNormal.clone().multiplyScalar(distAlongNormal));
-        const lateralDist = lateralOffset.length();
-        const distanceToPortal = Math.abs(distAlongNormal);
-        
-        // Calculate centering force
-        const centeringForce = new THREE.Vector3();
-        if (lateralDist > 0.01) {
-          const toCenter = lateralOffset.clone().normalize().negate();
-          const proximityFactor = Math.max(0, 1.0 - distanceToPortal / 5.0);
-          const edgeRatio = lateralDist / portalRadius;
-          const totalForce = proximityFactor * edgeRatio * 40.0;
-          centeringForce.copy(toCenter.clone().multiplyScalar(totalForce));
-        }
-        
-        // ANTICIPATORY CORRECTION (fallback version)
-        // If player's trajectory would hit the edge, push them away early
-        if (playerSwingVelocity.length() > 0.5 && distanceToPortal > 0.5) {
-          const velTowardPortal = playerSwingVelocity.dot(portalNormal.clone().negate());
-          if (velTowardPortal > 0.1) {
-            const timeToPortal = distanceToPortal / velTowardPortal;
-            if (timeToPortal < 2.0) {
-              const projectedPos = playerPos.clone().add(playerSwingVelocity.clone().multiplyScalar(timeToPortal));
-              const projectedToPortal = projectedPos.clone().sub(portalCenter);
-              const projectedLateral = projectedToPortal.clone().sub(
-                portalNormal.clone().multiplyScalar(projectedToPortal.dot(portalNormal))
-              );
-              const projectedLateralDist = projectedLateral.length();
-              const safeRadius = portalRadius * 0.6;
-              
-              if (projectedLateralDist > safeRadius) {
-                const overshoot = projectedLateralDist - safeRadius;
-                const overshootRatio = Math.min(1.0, overshoot / (portalRadius - safeRadius));
-                const correctionDir = projectedLateral.clone().normalize().negate();
-                const urgencyFactor = Math.max(0, 1.0 - timeToPortal / 1.5);
-                const extendedProximity = Math.max(0, 1.0 - distanceToPortal / 8.0);
-                const anticipatoryForce = overshootRatio * extendedProximity * (1.0 + urgencyFactor * 2.0) * 50.0;
-                centeringForce.add(correctionDir.multiplyScalar(anticipatoryForce));
-                
-                // Extra forward push
-                const anticipatoryForward = overshootRatio * extendedProximity * urgencyFactor * 25.0;
-                const forwardDir = portalNormal.clone().negate();
-                centeringForce.add(forwardDir.multiplyScalar(anticipatoryForward));
-              }
-            }
-          }
-        }
-        
-        centeringAssist = {
-          force: new THREE.Vector3(),
-          disableGravity: false,
-          centeringForce,
-          portalNormal,
-          distanceToPortal
-        };
-      }
-      
-      // Reel in the rope at a constant rate (also slowed), but stop when near target
-      if (!this.grappleSystem.hasReachedTarget()) {
-        if (!this.isSlowdown || Math.random() < this.SLOWDOWN_FACTOR) {
-          this.grappleSystem.reelIn();
-        }
-      }
-      
-      // Update swing physics (handles gravity, input, movement, and centering assist)
-      this.player.updateSwinging(dt, anchorPoint, effectiveRopeLength, centeringAssist);
-      
-      // Apply rope constraint if rope is taut
-      if (anchorPoint) {
-        this.player.applyRopeConstraint(anchorPoint, effectiveRopeLength, dt);
-      }
-    } else {
-      // NORMAL: Use character controller physics
-      this.player.update(dt, timeScale);
-    }
-
-    // Check death plane (fade out / respawn)
-    this.checkDeathPlane(dt);
-
-    // Update portal effects (lightning, expansion)
-    t0 = performance.now();
-    const allPortals = this.levelManager.getAllPortals();
-    const playerPos = this.player.position;
-    
-    // Disable particle updates for off-screen portals (CPU optimization)
-    // Bounding spheres are still updated for GPU frustum culling during portal renders
-    this.portalRenderer.updateParticleVisibility(allPortals);
-    
-    for (const portal of allPortals) {
-      portal.update(dt, playerPos);
-    }
-    this.perfStats.particles = performance.now() - t0;
-
-    // Update Level 0 animated blocks (if player is in Level 0)
-    if (this.player.currentLevelId === 0) {
-      const level0 = this.levelManager.getLevel<Level0>(0);
-      if (level0) {
-        level0.updateBlocks(dt);
-      }
-    }
-
-    // Check portal crossings (after physics so crossing detection works correctly)
-    this.checkPortalCrossings();
-
-    // Update Level 2 Grapple Gun pickup (spin + touch unlock)
-    this.checkGrappleGunPickup(dt);
-
-    // Update grapple visuals AFTER portal crossings so line is correct after teleport
-    // Pass dt and timeScale for launch/retract animations to respect slowdown
-    this.grappleSystem.update(this.player.position, this.camera, dt, timeScale);
-
     // Check for jump tutorial trigger in Level 1
     this.checkJumpTutorial();
 
@@ -1016,13 +885,31 @@ export class Game {
     this.checkLevel2PortalJumpTrigger();
 
     // Complete grapple tutorial only after maintaining a connected grapple for a short duration
-    this.checkGrappleTutorialProgress(frameDelta / 1000);
+    this.checkGrappleTutorialProgress(frameDeltaSec);
 
     // Check for slowdown tutorial trigger in Level 3
     this.checkSlowdownTutorial();
 
     // Check for nearby signposts
     this.checkSignposts();
+
+    // Keep camera look responsive when render FPS exceeds simulation tick rate.
+    this.player.refreshCameraTransform();
+
+    const allPortals = this.levelManager.getAllPortals();
+    const physicsCameraPos = this.camera.position.clone();
+    const physicsCameraQuat = this.camera.quaternion.clone();
+    const renderAlpha = Math.min(1, this.simulationAccumulator / this.FIXED_STEP);
+    const prevCameraPos = this.player.previousPosition;
+
+    // Interpolate only position between previous/current physics states for smooth motion.
+    // Keep rotation immediate to avoid mouse-look hitching from fixed-step interpolation.
+    this.camera.position.lerpVectors(prevCameraPos, physicsCameraPos, renderAlpha);
+    // Rebuild grapple visuals against the interpolated render camera so cable/hand alignment stays correct.
+    // dt=0 keeps this as a pure pose sync (no simulation advancement).
+    if (this.grappleSystem.isActive() || this.grappleSystem.hasActiveVisualAnimation()) {
+      this.grappleSystem.update(this.player.position, this.camera, 0, timeScale);
+    }
 
     // Start GPU timing for all render operations
     this.startGPUTimer();
@@ -1101,12 +988,109 @@ export class Game {
     
     // Restore all visibility after rendering (for physics raycasts, etc.)
     this.levelManager.showAllLevels();
+    // Restore exact physics camera state for gameplay logic.
+    this.camera.position.copy(physicsCameraPos);
+    this.camera.quaternion.copy(physicsCameraQuat);
+    // Restore grapple visuals/segment state to the exact physics pose for next simulation tick.
+    if (this.grappleSystem.isActive() || this.grappleSystem.hasActiveVisualAnimation()) {
+      this.grappleSystem.update(this.player.position, this.camera, 0, timeScale);
+    }
     
     this.perfStats.total = performance.now() - frameStart;
 
     // Update HUD
     this.updateHUD();
   };
+
+  private simulateFixedStep(baseDt: number, timeScale: number): void {
+    const dt = baseDt * timeScale;
+
+    // Physics timing
+    let t0 = performance.now();
+    this.world.step();
+    this.perfStats.physics += performance.now() - t0;
+
+    // Process any pending level changes AFTER physics step
+    // This prevents modifying physics world during step
+    if (this.levelManager.processPendingLevelChanges()) {
+      // Sync gamma mode for any new portals from loaded levels
+      this.updatePortalGammaMode();
+    }
+
+    // Stream pending level build steps with a fixed frame budget.
+    // Running this on the simulation clock keeps work stable across render FPS.
+    if (this.levelManager.updateStreamingLoads(this.LEVEL_STREAM_BUDGET_MS)) {
+      // Re-sync gamma for portals that finished streaming this tick
+      this.updatePortalGammaMode();
+    }
+
+    // Check if grappling for physics mode
+    const isGrappling = this.grappleSystem.isActive();
+
+    if (isGrappling) {
+      // GRAPPLING: Use pendulum physics
+      const playerPos = this.player.position;
+      const playerSwingVelocity = this.player.getSwingVelocity();
+      const anchorPoint = this.grappleSystem.getAnchorPoint(playerPos);
+      // Use effective rope length - accounts for rope used in through-portal segments
+      const effectiveRopeLength = this.grappleSystem.getEffectiveRopeLength();
+      
+      // Get portal centering assist (helps player glide through portal center)
+      // Pass velocity for anticipatory correction when approaching at an angle
+      const centeringAssist = this.grappleSystem.getPortalCenteringAssist(playerPos, playerSwingVelocity);
+      
+      // Reel in the rope at a constant rate (also slowed), but stop when near target
+      if (!this.grappleSystem.hasReachedTarget()) {
+        this.grappleSystem.reelIn(dt);
+      }
+      
+      // Update swing physics (handles gravity, input, movement, and centering assist)
+      this.player.updateSwinging(dt, anchorPoint, effectiveRopeLength, centeringAssist);
+      
+      // Apply rope constraint if rope is taut
+      if (anchorPoint) {
+        this.player.applyRopeConstraint(anchorPoint, effectiveRopeLength, dt);
+      }
+    } else {
+      // NORMAL: Use character controller physics
+      this.player.update(dt, timeScale);
+    }
+
+    // Check death plane (fade out / respawn)
+    this.checkDeathPlane(dt);
+
+    // Update portal effects (lightning, expansion)
+    t0 = performance.now();
+    const allPortals = this.levelManager.getAllPortals();
+    const playerPos = this.player.position;
+    
+    // Disable particle updates for off-screen portals (CPU optimization)
+    // Bounding spheres are still updated for GPU frustum culling during portal renders
+    this.portalRenderer.updateParticleVisibility(allPortals);
+    
+    for (const portal of allPortals) {
+      portal.update(dt, playerPos);
+    }
+    this.perfStats.particles += performance.now() - t0;
+
+    // Update Level 0 animated blocks (if player is in Level 0)
+    if (this.player.currentLevelId === 0) {
+      const level0 = this.levelManager.getLevel<Level0>(0);
+      if (level0) {
+        level0.updateBlocks(dt);
+      }
+    }
+
+    // Check portal crossings (after physics so crossing detection works correctly)
+    this.checkPortalCrossings(dt);
+
+    // Update Level 2 Grapple Gun pickup (spin + touch unlock)
+    this.checkGrappleGunPickup(dt);
+
+    // Update grapple visuals AFTER portal crossings so line is correct after teleport
+    // Pass dt and timeScale for launch/retract animations to respect slowdown
+    this.grappleSystem.update(this.player.position, this.camera, dt, timeScale);
+  }
 
   private handleGrapple(): void {
     const isLeftMouseDown = this.input.isLeftMouseDown();
@@ -1267,17 +1251,27 @@ export class Game {
     return false;
   }
 
-  private checkPortalCrossings(): void {
+  private checkPortalCrossings(dt: number): void {
     // Check all loaded portals, not just current level (player might be near cross-level portal)
     const portals = this.levelManager.getAllPortals();
     const prevPos = this.player.previousPosition;
     const currPos = this.player.position;
-    const velocity = this.player.getVelocity();
+    // Use measured movement velocity from this simulation tick.
+    // This avoids over/under-shoot from internal velocity state divergence (especially while grappling).
+    const safeDt = Math.max(dt, 0.0001);
+    const measuredVelocity = currPos.clone().sub(prevPos).multiplyScalar(1 / safeDt);
+    const velocity = Number.isFinite(measuredVelocity.x) &&
+      Number.isFinite(measuredVelocity.y) &&
+      Number.isFinite(measuredVelocity.z)
+      ? measuredVelocity
+      : this.player.getVelocity();
 
     for (const portal of portals) {
       // Pass camera's near clip distance to teleport before visually crossing
       const crossing = portal.checkCrossing(prevPos, currPos, this.camera.near);
       if (crossing) {
+        const preTeleportPlayerPos = currPos.clone();
+
         // Compute exit transform with velocity preservation
         const { position, quaternion, velocity: newVelocity } = portal.computeExitTransform(
           crossing.crossPoint,
@@ -1301,7 +1295,12 @@ export class Game {
 
         // Update grapple if active - pass new position and camera for immediate segment correction
         if (this.grappleSystem.isActive()) {
-          this.grappleSystem.onPlayerTeleport(portal, this.player.position, this.camera);
+          this.grappleSystem.onPlayerTeleport(
+            portal,
+            this.player.position,
+            this.camera,
+            preTeleportPlayerPos
+          );
         }
 
         // Update current level if portal leads to different level

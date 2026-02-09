@@ -173,7 +173,7 @@ export class Player {
   applyRopeConstraint(
     anchorPoint: THREE.Vector3,
     ropeLength: number,
-    dt: number,
+    _dt: number,
   ): void {
     const currentPos = this.camera.position.clone();
     const toAnchor = anchorPoint.clone().sub(currentPos);
@@ -213,22 +213,9 @@ export class Player {
         }, true);
         this.updateCameraFromBody();
 
-        // Keep swing velocity consistent with actual rope pull so release preserves reel momentum.
-        const swingDt = Math.max(dt, 0.0001);
-        const correctionVelocity = new THREE.Vector3(
-          corrected.x / swingDt,
-          corrected.y / swingDt,
-          corrected.z / swingDt
-        );
-        const inwardSpeedFromConstraint = correctionVelocity.dot(ropeDir);
-        if (inwardSpeedFromConstraint > 0) {
-          const currentInwardSpeed = this.swingVelocity.dot(ropeDir);
-          if (inwardSpeedFromConstraint > currentInwardSpeed) {
-            this.swingVelocity.add(
-              ropeDir.clone().multiplyScalar(inwardSpeedFromConstraint - currentInwardSpeed)
-            );
-          }
-        }
+        // Intentionally do not inject velocity from positional rope correction.
+        // Converting correction displacement directly into velocity double-counts
+        // energy and causes snap-to-taut momentum exploits.
 
         // If the rope constraint was blocked by a surface (ceiling/wall), cancel velocity in that direction
         // This prevents getting stuck pushing against surfaces
@@ -800,6 +787,14 @@ export class Player {
     this.isPortalCentering = false;
   }
 
+  /**
+   * Refresh camera transform from current body/input state.
+   * Useful when rendering faster than simulation ticks.
+   */
+  refreshCameraTransform(): void {
+    this.updateCameraFromBody();
+  }
+
   private updateCameraFromBody(): void {
     const pos = this.body.translation();
     this.camera.position.set(pos.x, pos.y + PLAYER_HEIGHT / 2, pos.z);
@@ -836,6 +831,8 @@ export class Player {
     // Transfer velocity (already in units/sec)
     this.horizontalVelocity.set(newVelocity.x, 0, newVelocity.z);
     this.verticalVelocity = newVelocity.y;
+    // Keep swing system in sync so grapple-through-portal preserves momentum correctly.
+    this.swingVelocity.copy(newVelocity);
     this.isGrounded = false; // Re-evaluate grounded state after teleport at destination
 
     // Update camera immediately

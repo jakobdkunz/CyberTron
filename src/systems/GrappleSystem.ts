@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Portal } from '../entities/Portal';
 
 const GRAPPLE_BASE_DISTANCE = 25;   // Shorter default range
-const GRAPPLE_REEL_SPEED = 0.3;     // How fast rope shortens per frame
+const GRAPPLE_REEL_SPEED = 18.0;    // How fast rope shortens per second
 const GRAPPLE_STOP_DISTANCE = 3.0;  // Stop reeling when this close (prevents pulling into walls)
 const GRAPPLE_MAX_PORTALS = 3; // Max portals to traverse in one grapple
 
@@ -221,6 +221,7 @@ export class GrappleSystem {
   // Player velocity tracking for particle compensation
   private lastCameraPos = new THREE.Vector3();
   private playerVelocity = new THREE.Vector3();
+  private suppressCenteringTicks = 0;
   
   // Raycaster for finding targets
   private raycaster = new THREE.Raycaster();
@@ -791,8 +792,14 @@ export class GrappleSystem {
    * @param entryPortal The portal the player entered
    * @param newPlayerPos The player's new position after teleporting (optional, for immediate segment correction)
    * @param camera The camera (optional, for calculating hand position)
+   * @param preTeleportPlayerPos The player's position before teleport (for rope-length continuity)
    */
-  onPlayerTeleport(entryPortal: Portal, newPlayerPos?: THREE.Vector3, camera?: THREE.PerspectiveCamera): void {
+  onPlayerTeleport(
+    entryPortal: Portal,
+    newPlayerPos?: THREE.Vector3,
+    camera?: THREE.PerspectiveCamera,
+    preTeleportPlayerPos?: THREE.Vector3
+  ): void {
     if (!this.isGrappling || !this.target || !entryPortal.destination) {
       return;
     }
@@ -803,19 +810,31 @@ export class GrappleSystem {
     if (firstSegment.portal === entryPortal) {
       // Player went through the same portal as the grapple line
       // Pop the first segment since player is now on the other side
-      this.target.segments.shift();
+      const removedSegment = this.target.segments.shift();
+      if (removedSegment) {
+        // Keep physical rope continuity across the crossing:
+        // the removed segment no longer exists once the player is through the portal.
+        // Use pre-teleport player position (physics point), not hand visual start.
+        const removedLength = preTeleportPlayerPos
+          ? preTeleportPlayerPos.distanceTo(removedSegment.end)
+          : removedSegment.start.distanceTo(removedSegment.end);
+        this.ropeLength = Math.max(GRAPPLE_STOP_DISTANCE, this.ropeLength - removedLength);
+      }
       
       if (this.target.segments.length === 0) {
         // No more segments - player reached the grapple point
         this.release();
         return;
       }
+
+      // Let momentum settle after crossing before applying edge-centering forces again.
+      this.suppressCenteringTicks = 3;
       
       // IMPORTANT: After shifting, the new segments[0].start is stale (it was the old exit point)
-      // Update it immediately to prevent one frame of incorrect line rendering
+      // Update physics segment start immediately to current player point.
       if (newPlayerPos && camera) {
         const handPos = HAND_OFFSET.clone().applyQuaternion(camera.quaternion).add(newPlayerPos);
-        this.target.segments[0].start = handPos;
+        this.target.segments[0].start = newPlayerPos.clone();
         
         // Update visual state for smooth transition
         this.lastVisualHandPos.copy(handPos);
@@ -834,6 +853,12 @@ export class GrappleSystem {
       }
       this.target.hitPoint = entryPortal.transformPosition(this.target.hitPoint);
       this.target.hitNormal = entryPortal.transformDirection(this.target.hitNormal);
+      this.suppressCenteringTicks = 3;
+
+      // Ensure first segment starts at current player physics point after transform.
+      if (newPlayerPos && this.target.segments.length > 0) {
+        this.target.segments[0].start = newPlayerPos.clone();
+      }
       
       // Update visual state - trigger teleport smoothing
       if (newPlayerPos && camera) {
@@ -843,6 +868,16 @@ export class GrappleSystem {
         
         // Immediately update geometry to prevent stale frame
         this.updateGeometryImmediate(handPos);
+      }
+    }
+
+    // Keep rope length coherent after teleport. If rope is shorter than the
+    // new path distance, the next constraint tick can cause a huge pull spike.
+    if (newPlayerPos && this.target) {
+      // Rope physics are computed from player/camera position, not hand offset.
+      const minRopeLength = this.getDistanceFromPointToTarget(newPlayerPos);
+      if (Number.isFinite(minRopeLength)) {
+        this.ropeLength = Math.max(this.ropeLength, minRopeLength);
       }
     }
   }
@@ -921,6 +956,14 @@ export class GrappleSystem {
   isActive(): boolean {
     return this.isGrappling && this.target !== null;
   }
+
+  /**
+   * Check whether grapple visuals are currently animating (launch/retract/attached).
+   * Used for render-pose sync when simulation and render are decoupled.
+   */
+  hasActiveVisualAnimation(): boolean {
+    return this.visualState !== 'idle';
+  }
   
   /**
    * Check if there's a valid grapple target in range (without firing)
@@ -948,58 +991,27 @@ export class GrappleSystem {
   
   /**
    * Shorten the rope (reel in)
-   * Call this each frame while grappling
+   * @param dt Delta time in seconds
    */
-  reelIn(): void {
+  reelIn(dt: number = 1 / 60): void {
     if (!this.isGrappling) return;
-    this.ropeLength = Math.max(GRAPPLE_STOP_DISTANCE, this.ropeLength - GRAPPLE_REEL_SPEED);
+    this.ropeLength = Math.max(GRAPPLE_STOP_DISTANCE, this.ropeLength - GRAPPLE_REEL_SPEED * dt);
   }
   
   /**
    * Get the anchor point for rope constraint.
-   * When going through a portal, calculates a point on the portal plane that
-   * guides the player through the center (clamped to safe radius).
+   * Anchor follows grapple path geometry directly; portal-edge steering is
+   * handled by centering forces in getPortalCenteringAssist().
    */
-  getAnchorPoint(playerPos?: THREE.Vector3): THREE.Vector3 | null {
+  getAnchorPoint(_playerPos?: THREE.Vector3): THREE.Vector3 | null {
     if (!this.target || this.target.segments.length === 0) {
       return null;
     }
     
     const firstSegment = this.target.segments[0];
-    
-    // If going through a portal, calculate anchor on portal plane
-    if (firstSegment.portal && firstSegment.portal.destination && playerPos) {
-      const entryPortal = firstSegment.portal;
-      const portalCenter = entryPortal.mesh.position;
-      const portalNormal = entryPortal.getNormal();
-      const portalRadius = entryPortal.radius;
-      
-      // Safe radius - player must enter within this radius to avoid the ring
-      const safeRadius = portalRadius * 0.5;
-      
-      // Project player position onto portal plane to find closest point
-      const toPlayer = playerPos.clone().sub(portalCenter);
-      const distAlongNormal = toPlayer.dot(portalNormal);
-      const projectedPoint = playerPos.clone().sub(portalNormal.clone().multiplyScalar(distAlongNormal));
-      
-      // Calculate lateral offset from portal center (on the portal plane)
-      const lateralOffset = projectedPoint.clone().sub(portalCenter);
-      const lateralDist = lateralOffset.length();
-      
-      // Clamp to safe radius - this guides player toward center of portal
-      if (lateralDist > safeRadius) {
-        const clampedLateral = lateralOffset.clone().normalize().multiplyScalar(safeRadius);
-        return portalCenter.clone().add(clampedLateral);
-      }
-      
-      // Within safe radius - anchor is the projected point on portal plane
-      // But bias slightly toward center for smoother entry
-      const biasTowardCenter = 0.3;
-      const biasedOffset = lateralOffset.clone().multiplyScalar(1 - biasTowardCenter);
-      return portalCenter.clone().add(biasedOffset);
-    }
-    
-    // Not going through a portal - use actual segment endpoint
+
+    // Keep rope anchor tied to grapple path endpoint.
+    // Portal-edge steering is handled as a force in getPortalCenteringAssist.
     return firstSegment.end.clone();
   }
   
@@ -1016,6 +1028,11 @@ export class GrappleSystem {
     portalNormal: THREE.Vector3;
     distanceToPortal: number;
   } | null {
+    if (this.suppressCenteringTicks > 0) {
+      this.suppressCenteringTicks--;
+      return null;
+    }
+
     if (!this.target || this.target.segments.length === 0) {
       return null;
     }
@@ -1037,6 +1054,9 @@ export class GrappleSystem {
     const distAlongNormal = toPlayer.dot(portalNormal);
     const lateralOffset = toPlayer.clone().sub(portalNormal.clone().multiplyScalar(distAlongNormal));
     const lateralDist = lateralOffset.length();
+    const towardPortalDir = distAlongNormal >= 0
+      ? portalNormal.clone().negate()
+      : portalNormal.clone();
     
     // Distance to the portal plane (how far in front of it)
     const distanceToPortal = Math.abs(distAlongNormal);
@@ -1067,8 +1087,8 @@ export class GrappleSystem {
       const forwardForce = proximityFactor * edgeFactor * 35.0;
       
       // Combine lateral centering and forward push
-      // Forward direction is opposite the portal normal (toward the portal from player's side)
-      const forwardDir = portalNormal.clone().negate(); // Push through portal
+      // Forward direction is always toward the portal plane from current side.
+      const forwardDir = towardPortalDir.clone();
       
       centeringForce.copy(toCenter.clone().multiplyScalar(lateralForce));
       centeringForce.add(forwardDir.multiplyScalar(forwardForce));
@@ -1079,7 +1099,7 @@ export class GrappleSystem {
     // This prevents getting caught on the portal ring when approaching at steep angles
     if (playerVelocity && playerVelocity.length() > 0.5 && distanceToPortal > 0.5) {
       // Calculate where current velocity would intersect the portal plane
-      const velTowardPortal = playerVelocity.dot(portalNormal.clone().negate());
+      const velTowardPortal = playerVelocity.dot(towardPortalDir);
       
       // Only apply if moving toward the portal
       if (velTowardPortal > 0.1) {
@@ -1123,13 +1143,19 @@ export class GrappleSystem {
             // Also add extra forward push when anticipatory correction kicks in
             // This helps clear the edge faster
             const anticipatoryForward = overshootRatio * extendedProximity * urgencyFactor * 25.0;
-            const forwardDir = portalNormal.clone().negate();
+            const forwardDir = towardPortalDir.clone();
             centeringForce.add(forwardDir.multiplyScalar(anticipatoryForward));
           }
         }
       }
     }
     
+    // Cap centering force to avoid sudden directional flips near edge cases.
+    const MAX_CENTERING_FORCE = 85.0;
+    if (centeringForce.lengthSq() > MAX_CENTERING_FORCE * MAX_CENTERING_FORCE) {
+      centeringForce.setLength(MAX_CENTERING_FORCE);
+    }
+
     // DON'T disable gravity - keep rope physics feel
     const disableGravity = false;
     
@@ -1214,6 +1240,13 @@ export class GrappleSystem {
    * Get distance to grapple point
    */
   getDistanceToTarget(playerPos: THREE.Vector3): number {
+    return this.getDistanceFromPointToTarget(playerPos);
+  }
+
+  /**
+   * Get rope-path distance from an arbitrary world-space point to current grapple target.
+   */
+  private getDistanceFromPointToTarget(point: THREE.Vector3): number {
     if (!this.target) return Infinity;
     
     // Calculate actual rope distance through all segments
@@ -1222,7 +1255,7 @@ export class GrappleSystem {
     
     if (segments.length > 0) {
       // First segment: from player to first endpoint
-      totalDist += playerPos.distanceTo(segments[0].end);
+      totalDist += point.distanceTo(segments[0].end);
       
       // Additional segments
       for (let i = 1; i < segments.length; i++) {
@@ -1339,7 +1372,10 @@ export class GrappleSystem {
       return;
     }
     
-    // Calculate hand position (offset from camera in camera's local space)
+    // Physics origin for rope/anchor math is camera/player position (not hand offset).
+    const physicsPos = camera.position.clone();
+    
+    // Calculate hand position (offset from camera in camera's local space) for visuals only
     const handPos = HAND_OFFSET.clone().applyQuaternion(camera.quaternion).add(camera.position);
     
     // Teleport smoothing: when hand position jumps suddenly, smooth it out
@@ -1359,16 +1395,16 @@ export class GrappleSystem {
     this.lastVisualHandPos.copy(handPos);
     this.visualHandPos.copy(smoothedHandPos);
     
-    // Update segments - first segment starts from hand position (for physics)
+    // Update segments - first segment starts from player physics position
     if (this.target.segments.length > 0) {
-      this.target.segments[0].start = handPos.clone();
+      this.target.segments[0].start = physicsPos;
     }
     
     // Split rope geometry between main line (first segment) and portal line (remaining segments)
     const firstSegment = this.target.segments[0];
     const goesThruPortal = firstSegment && firstSegment.portal !== undefined;
     
-    // If going through a portal, recalculate entry/exit points based on current hand position
+    // If going through a portal, recalculate entry/exit points based on current player position
     // This is the PHYSICS calculation - entry point clamped to safe radius
     if (goesThruPortal && firstSegment.portal && firstSegment.portal.destination) {
       const entryPortal = firstSegment.portal;
@@ -1380,13 +1416,13 @@ export class GrappleSystem {
       const portalPos = entryPortal.mesh.position;
       const portalNormal = entryPortal.getNormal();
       
-      const toVirtualTarget = virtualTarget.clone().sub(handPos).normalize();
+      const toVirtualTarget = virtualTarget.clone().sub(physicsPos).normalize();
       
       const denom = toVirtualTarget.dot(portalNormal);
       if (Math.abs(denom) > 0.0001) {
-        const t = portalPos.clone().sub(handPos).dot(portalNormal) / denom;
+        const t = portalPos.clone().sub(physicsPos).dot(portalNormal) / denom;
         if (t > 0) {
-          const wantEntryPoint = handPos.clone().add(toVirtualTarget.clone().multiplyScalar(t));
+          const wantEntryPoint = physicsPos.clone().add(toVirtualTarget.clone().multiplyScalar(t));
           
           const toEntry = wantEntryPoint.clone().sub(portalPos);
           const lateralOffset = toEntry.clone().sub(portalNormal.clone().multiplyScalar(toEntry.dot(portalNormal)));
