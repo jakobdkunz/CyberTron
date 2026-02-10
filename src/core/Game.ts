@@ -169,6 +169,29 @@ export class Game {
     interactions: 0,
     other: 0,
   };
+  private simBreakdownDisplay: Record<SimBreakdownPhase, number> = {
+    physics: 0,
+    levelStreaming: 0,
+    player: 0,
+    portals: 0,
+    interactions: 0,
+    other: 0,
+  };
+  private perfDisplay = {
+    physics: 0,
+    portalRender: 0,
+    mainRender: 0,
+    particles: 0,
+    postProcess: 0,
+    total: 0,
+    gpuTime: -1,
+    drawCalls: 0,
+    triangles: 0,
+    textures: 0,
+    lineMaterialCount: 0,
+    portalTotal: 0,
+    portalVisible: 0,
+  };
   
   // Detailed render target stats for debugging
   private renderTargetStats = {
@@ -745,6 +768,25 @@ export class Game {
     for (const phase of FRAME_AUDIT_PHASE_ORDER) {
       this.frameAuditDisplay.phases[phase] = this.frameAudit.phases[phase];
     }
+    for (const phase of SIM_BREAKDOWN_META) {
+      this.simBreakdownDisplay[phase.key] = this.simBreakdown[phase.key];
+    }
+
+    const info = this.renderer.info;
+    const allPortals = this.levelManager.getAllPortals();
+    this.perfDisplay.physics = this.perfStats.physics;
+    this.perfDisplay.portalRender = this.perfStats.portalRender;
+    this.perfDisplay.mainRender = this.perfStats.mainRender;
+    this.perfDisplay.particles = this.perfStats.particles;
+    this.perfDisplay.postProcess = this.perfStats.postProcess;
+    this.perfDisplay.total = this.perfStats.total;
+    this.perfDisplay.gpuTime = this.perfStats.gpuTime;
+    this.perfDisplay.drawCalls = info.render.calls;
+    this.perfDisplay.triangles = info.render.triangles;
+    this.perfDisplay.textures = info.memory.textures;
+    this.perfDisplay.lineMaterialCount = this.levelManager.getLineMaterialCount();
+    this.perfDisplay.portalTotal = allPortals.length;
+    this.perfDisplay.portalVisible = this.portalRenderer.getVisiblePortalCount(allPortals, this.player.currentLevelId);
   }
 
   private resetSimBreakdown(): void {
@@ -1817,10 +1859,6 @@ export class Game {
         ? `GRAPPLING (${this.grappleSystem.getDistanceToTarget(this.player.position).toFixed(1)}m)`
         : 'Ready';
 
-      const info = this.renderer.info;
-      const allPortals = this.levelManager.getAllPortals();
-      const visiblePortals = this.portalRenderer.getVisiblePortalCount(allPortals, this.player.currentLevelId);
-
       // Level 0 portal stress test info
       let level0Section = '';
       if (this.player.currentLevelId === 0) {
@@ -1835,10 +1873,11 @@ export class Game {
 
       const resScale = this.RESOLUTION_OPTIONS[this.resolutionIndex].label;
       const qualityLabel = this.currentQuality.charAt(0).toUpperCase() + this.currentQuality.slice(1);
+      const perf = this.perfDisplay;
       
       // GPU timing display
-      const gpuTimeStr = this.perfStats.gpuTime >= 0 
-        ? `${this.perfStats.gpuTime.toFixed(2)}ms`
+      const gpuTimeStr = perf.gpuTime >= 0 
+        ? `${perf.gpuTime.toFixed(2)}ms`
         : 'N/A';
       
       // Debug toggle states
@@ -1853,9 +1892,6 @@ export class Game {
       const portalResOverride = this.portalResManualOverride ? ' <span style="color: #ff0">(manual)</span>' : '';
       const portalRTFormat = this.debugToggles.portalHalfFloat ? 'F16' : 'U8';
       
-      // Get LineMaterial count from level manager
-      const lineMaterialCount = this.levelManager.getLineMaterialCount();
-      
       // Render target info
       const rt = this.renderTargetStats;
       const canvasW = window.innerWidth;
@@ -1864,7 +1900,7 @@ export class Game {
       const currentDpr = this.getCurrentPixelRatio();
       
       // Calculate ms per megapixel for non-linear scaling analysis
-      const msPerMpx = rt.megapixels > 0 ? (this.perfStats.gpuTime / rt.megapixels).toFixed(2) : '?';
+      const msPerMpx = rt.megapixels > 0 ? (perf.gpuTime / rt.megapixels).toFixed(2) : '?';
       const audit = this.frameAuditDisplay;
       const statsFreezeHint = this.isStatsFrozen ? 'F: Resume Stats' : 'F: Pause Stats';
       const frameBudgetMs = this.TARGET_FRAME_MS;
@@ -1896,9 +1932,9 @@ export class Game {
         )
         .join('');
       const unaccountedLegendHtml = `<span class="hud-audit-chip"><span class="hud-audit-chip-left"><span class="hud-audit-dot" style="background:#9aa0a6;"></span><span class="hud-audit-chip-name">Unacct</span></span><span class="hud-audit-chip-metric">${audit.unaccountedMs.toFixed(3)}ms (${unaccountedPct.toFixed(0)}%)</span></span>`;
-      const simTotalMs = SIM_BREAKDOWN_META.reduce((sum, meta) => sum + this.simBreakdown[meta.key], 0);
+      const simTotalMs = SIM_BREAKDOWN_META.reduce((sum, meta) => sum + this.simBreakdownDisplay[meta.key], 0);
       const simRows = SIM_BREAKDOWN_META.map(meta => {
-        const ms = this.simBreakdown[meta.key];
+        const ms = this.simBreakdownDisplay[meta.key];
         const pct = simTotalMs > 0 ? (ms / simTotalMs) * 100 : 0;
         return { ...meta, ms, pct };
       });
@@ -1924,8 +1960,8 @@ export class Game {
         <br>
         <span style="color: #ff8800">== PERFORMANCE ==</span><br>
         CPU Frame: ${audit.callbackCpuMs.toFixed(2)}ms | GPU: ${gpuTimeStr} | Actual: ${actualFrameTime}ms<br>
-        Physics: ${this.perfStats.physics.toFixed(2)}ms | Particles: ${this.perfStats.particles.toFixed(2)}ms<br>
-        Portal Render: ${this.perfStats.portalRender.toFixed(2)}ms | Main: ${this.perfStats.mainRender.toFixed(2)}ms | Post: ${this.perfStats.postProcess.toFixed(2)}ms<br>
+        Physics: ${perf.physics.toFixed(2)}ms | Particles: ${perf.particles.toFixed(2)}ms<br>
+        Portal Render: ${perf.portalRender.toFixed(2)}ms | Main: ${perf.mainRender.toFixed(2)}ms | Post: ${perf.postProcess.toFixed(2)}ms<br>
         <div class="hud-audit-card">
           <div class="hud-audit-row">
             <span>Frame Budget (240 FPS)</span>
@@ -1955,8 +1991,8 @@ export class Game {
           </div>
           <div class="hud-audit-legend">${simLegendHtml}</div>
         </div>
-        Draw Calls: ${info.render.calls} | Triangles: ${(info.render.triangles / 1000).toFixed(1)}k | Textures: ${info.memory.textures} | LineMats: ${lineMaterialCount}<br>
-        Portals: ${allPortals.length} total, ${visiblePortals} visible | Max Res: ${portalRes}${portalResOverride} | Portal RT: ${portalRTFormat}<br>
+        Draw Calls: ${perf.drawCalls} | Triangles: ${(perf.triangles / 1000).toFixed(1)}k | Textures: ${perf.textures} | LineMats: ${perf.lineMaterialCount}<br>
+        Portals: ${perf.portalTotal} total, ${perf.portalVisible} visible | Max Res: ${portalRes}${portalResOverride} | Portal RT: ${portalRTFormat}<br>
         <br>
         <span style="color: #ff8800">== RENDER TARGET ==</span><br>
         Canvas: ${canvasW}×${canvasH} | DPR: ${dpr.toFixed(2)} (using ${currentDpr.toFixed(2)})<br>
