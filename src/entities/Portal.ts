@@ -493,14 +493,18 @@ export class Portal {
 
   private updateSparks(dt: number): void {
     if (!this.sparkData || !this.sparkSystem || !this.sparkActiveIndices || !this.sparkFreeIndices) return;
-    
-    // Update bounding sphere center to follow portal position (for frustum culling)
+
+    // Skip all work when particles are globally hidden via debug toggle.
+    if (!this.particlesVisible) return;
+
+    // Update bounding sphere center to follow portal position (for frustum culling).
+    // Keep this update cheap and only when particles are potentially renderable.
     const geometry = this.sparkSystem.geometry;
     if (geometry.boundingSphere) {
       geometry.boundingSphere.center.copy(this.mesh.position);
     }
-    
-    // Skip CPU-intensive particle simulation if portal not visible
+
+    // Skip CPU-intensive particle simulation if portal is not in a visible level/frustum path.
     if (!this.particleUpdatesEnabled) return;
 
     const positions = this.sparkData.positions;
@@ -626,35 +630,43 @@ export class Portal {
   update(dt: number, playerPosition?: THREE.Vector3): void {
     // Update position animation
     this.updateMoveAnimation(dt);
-    
-    // Update spark particles
-    if (this.sparksEnabled) {
-      this.updateSparks(dt);
-    }
 
     // Update expansion based on player distance
     // Linked portals share expansion state - if player is near either portal, both expand
     if (this.expansionEnabled && playerPosition) {
-      const distanceToSelf = playerPosition.distanceTo(this.basePosition);
-      const distanceToDest = this.destination?.expansionEnabled 
-        ? playerPosition.distanceTo(this.destination.basePosition)
+      const expansionDistanceSq = this.expansionDistance * this.expansionDistance;
+      const distanceToSelfSq = playerPosition.distanceToSquared(this.basePosition);
+      const distanceToDestSq = this.destination?.expansionEnabled
+        ? playerPosition.distanceToSquared(this.destination.basePosition)
         : Infinity;
-      
-      // Use minimum distance to either portal in the pair
-      const distance = Math.min(distanceToSelf, distanceToDest);
-      
+
+      // Use minimum distance to either portal in the pair.
+      const minDistanceSq = Math.min(distanceToSelfSq, distanceToDestSq);
+
       // Calculate target scale based on distance (use custom expansion distance)
-      if (distance < this.expansionDistance) {
+      if (minDistanceSq < expansionDistanceSq) {
+        const distance = Math.sqrt(minDistanceSq);
         // Smooth curve from min to 1 as player approaches
         const t = 1 - (distance / this.expansionDistance);
         this.targetScale = EXPANSION_MIN_SCALE + (1 - EXPANSION_MIN_SCALE) * this.easeOutElastic(t);
       } else {
         this.targetScale = EXPANSION_MIN_SCALE;
       }
-      
-      // Smoothly interpolate current scale toward target
-      this.currentScale += (this.targetScale - this.currentScale) * Math.min(1, this.expansionSpeed * dt);
-      this.applyScale(this.currentScale);
+
+      // Smoothly interpolate current scale toward target and avoid redundant transform writes.
+      const delta = this.targetScale - this.currentScale;
+      if (Math.abs(delta) > 0.0001) {
+        this.currentScale += delta * Math.min(1, this.expansionSpeed * dt);
+        if (Math.abs(this.targetScale - this.currentScale) < 0.0001) {
+          this.currentScale = this.targetScale;
+        }
+        this.applyScale(this.currentScale);
+      }
+    }
+
+    // Update spark particles after expansion so scale-dependent emission stays in sync.
+    if (this.sparksEnabled) {
+      this.updateSparks(dt);
     }
     
     // Update fade-in effect
@@ -1020,6 +1032,9 @@ export class Portal {
    */
   setParticlesVisible(visible: boolean): void {
     this.particlesVisible = visible;
+    if (!visible) {
+      this.particleUpdatesEnabled = false;
+    }
     if (this.sparkSystem) {
       this.sparkSystem.visible = visible;
     }

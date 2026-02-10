@@ -923,6 +923,10 @@ export class Game {
         const allPortals = this.levelManager.getAllPortals();
         for (const portal of allPortals) {
           portal.setParticlesVisible(this.debugToggles.particles);
+          // When particles are disabled, force CPU particle simulation off too.
+          if (!this.debugToggles.particles) {
+            portal.setParticleUpdatesEnabled(false);
+          }
         }
         // Update grapple system particle visibility
         this.grappleSystem.setParticlesEnabled(this.debugToggles.particles);
@@ -1356,7 +1360,9 @@ export class Game {
     
     // Disable particle updates for off-screen portals (CPU optimization)
     // Bounding spheres are still updated for GPU frustum culling during portal renders
-    this.portalRenderer.updateParticleVisibility(allPortals);
+    if (this.debugToggles.particles) {
+      this.portalRenderer.updateParticleVisibility(allPortals);
+    }
     
     for (const portal of allPortals) {
       portal.update(dt, playerPos);
