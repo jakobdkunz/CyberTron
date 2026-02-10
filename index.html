@@ -27,6 +27,80 @@
         background: rgba(0, 0, 0, 0.5);
         padding: 10px;
       }
+      .hud-audit-card {
+        margin: 6px 0;
+        padding: 8px;
+        border: 1px solid rgba(38, 208, 124, 0.25);
+        border-radius: 6px;
+        background: rgba(10, 22, 14, 0.55);
+      }
+      .hud-audit-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .hud-audit-sub {
+        color: #9db59f;
+        margin-top: 4px;
+      }
+      .hud-audit-bar {
+        height: 10px;
+        border-radius: 999px;
+        overflow: hidden;
+        background: rgba(255, 255, 255, 0.08);
+        margin-top: 4px;
+      }
+      .hud-audit-fill {
+        height: 100%;
+      }
+      .hud-audit-stack {
+        height: 100%;
+        display: flex;
+      }
+      .hud-audit-stack-seg {
+        height: 100%;
+      }
+      .hud-audit-legend {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px;
+        margin-top: 6px;
+      }
+      .hud-audit-chip {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        min-width: 0;
+        padding: 2px 7px;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.08);
+        color: #d7f7d9;
+      }
+      .hud-audit-chip-left {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
+      }
+      .hud-audit-chip-name {
+        width: 56px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: #a8d7b4;
+      }
+      .hud-audit-chip-metric {
+        margin-left: 6px;
+        white-space: nowrap;
+        color: #d7f7d9;
+        font-variant-numeric: tabular-nums;
+      }
+      .hud-audit-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        display: inline-block;
+      }
       #crosshair {
         position: absolute;
         top: 50%;

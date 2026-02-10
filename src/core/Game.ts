@@ -13,6 +13,68 @@ import { Level3 } from '../levels/Level3';
 import { GRAVITY, PLAYER_HEIGHT, LEVEL_SPACING } from '../types';
 import { ditherVertexShader, ditherFragmentShader } from '../rendering/shaders';
 
+type FrameAuditPhase =
+  | 'frameBookkeeping'
+  | 'gameplay'
+  | 'fixedSimulation'
+  | 'renderSetup'
+  | 'portalRender'
+  | 'mainRender'
+  | 'postProcess'
+  | 'restoreState'
+  | 'hud';
+
+type SimBreakdownPhase =
+  | 'physics'
+  | 'levelStreaming'
+  | 'player'
+  | 'portals'
+  | 'interactions'
+  | 'other';
+
+const FRAME_AUDIT_PHASE_ORDER: FrameAuditPhase[] = [
+  'frameBookkeeping',
+  'gameplay',
+  'fixedSimulation',
+  'renderSetup',
+  'portalRender',
+  'mainRender',
+  'postProcess',
+  'restoreState',
+  'hud',
+];
+
+const FRAME_AUDIT_PHASE_META: Array<{
+  key: FrameAuditPhase;
+  label: string;
+  shortLabel: string;
+  color: string;
+}> = [
+  { key: 'frameBookkeeping', label: 'Bookkeeping', shortLabel: 'Book', color: '#5ad8ff' },
+  { key: 'gameplay', label: 'Gameplay', shortLabel: 'Game', color: '#58f7a2' },
+  { key: 'fixedSimulation', label: 'Fixed Simulation', shortLabel: 'Sim', color: '#ffc857' },
+  { key: 'renderSetup', label: 'Render Setup', shortLabel: 'Setup', color: '#c9a3ff' },
+  { key: 'portalRender', label: 'Portal Render', shortLabel: 'Portal', color: '#ff7f50' },
+  { key: 'mainRender', label: 'Main Render', shortLabel: 'Main', color: '#5ee3ff' },
+  { key: 'postProcess', label: 'Post Process', shortLabel: 'Post', color: '#ffde59' },
+  { key: 'restoreState', label: 'Restore State', shortLabel: 'Restore', color: '#f4a3ff' },
+  { key: 'hud', label: 'HUD', shortLabel: 'HUD', color: '#b7ff5e' },
+];
+
+const SIM_BREAKDOWN_META: Array<{
+  key: SimBreakdownPhase;
+  label: string;
+  shortLabel: string;
+  color: string;
+}> = [
+  { key: 'physics', label: 'Physics', shortLabel: 'Phys', color: '#5ad8ff' },
+  { key: 'levelStreaming', label: 'Level/Stream', shortLabel: 'Level', color: '#c9a3ff' },
+  { key: 'player', label: 'Player', shortLabel: 'Player', color: '#58f7a2' },
+  { key: 'portals', label: 'Portals/Particles', shortLabel: 'Portal', color: '#ff7f50' },
+  { key: 'interactions', label: 'Cross/Grip/Pickup', shortLabel: 'Interact', color: '#ffde59' },
+  { key: 'other', label: 'Other', shortLabel: 'Other', color: '#9aa0a6' },
+];
+
 /**
  * Game - Main game class owning single scene and physics world
  */
@@ -99,6 +161,14 @@ export class Game {
     total: 0,
     gpuTime: -1, // -1 means not available
   };
+  private simBreakdown: Record<SimBreakdownPhase, number> = {
+    physics: 0,
+    levelStreaming: 0,
+    player: 0,
+    portals: 0,
+    interactions: 0,
+    other: 0,
+  };
   
   // Detailed render target stats for debugging
   private renderTargetStats = {
@@ -109,6 +179,55 @@ export class Game {
     memoryMB: 0,
   };
   private showPerfStats = false;
+  private isStatsFrozen = false;
+  private frozenPerfHUDHTML: string | null = null;
+  private readonly TARGET_FPS = 240;
+  private readonly TARGET_FRAME_MS = 1000 / this.TARGET_FPS;
+
+  // Full requestAnimationFrame callback audit (end-to-end CPU breakdown)
+  private frameAudit = {
+    frameIntervalMs: 0,      // Time between rAF callback starts
+    preCallbackWaitMs: 0,    // Time between previous callback end and current callback start
+    callbackStartMs: 0,      // Current callback start timestamp
+    callbackCpuMs: 0,        // Total CPU time spent inside the callback
+    simSteps: 0,             // Fixed simulation steps executed this frame
+    accountedMs: 0,          // Sum of all tracked phases below
+    unaccountedMs: 0,        // callbackCpuMs - accountedMs
+    phases: {
+      frameBookkeeping: 0,
+      gameplay: 0,
+      fixedSimulation: 0,
+      renderSetup: 0,
+      portalRender: 0,
+      mainRender: 0,
+      postProcess: 0,
+      restoreState: 0,
+      hud: 0,
+    } as Record<FrameAuditPhase, number>,
+  };
+  private frameAuditDisplay = {
+    frameIntervalMs: 0,
+    preCallbackWaitMs: 0,
+    callbackStartMs: 0,
+    callbackCpuMs: 0,
+    simSteps: 0,
+    accountedMs: 0,
+    unaccountedMs: 0,
+    phases: {
+      frameBookkeeping: 0,
+      gameplay: 0,
+      fixedSimulation: 0,
+      renderSetup: 0,
+      portalRender: 0,
+      mainRender: 0,
+      postProcess: 0,
+      restoreState: 0,
+      hud: 0,
+    } as Record<FrameAuditPhase, number>,
+  };
+  private frameAuditCursor = 0;
+  private lastCallbackEnd = performance.now();
+  private frameAuditEnabled = false;
 
   // GPU timing (EXT_disjoint_timer_query_webgl2)
   private gpuTimerExt: any = null;
@@ -570,6 +689,70 @@ export class Game {
     }
   }
 
+  private beginFrameAudit(callbackStartMs: number, frameIntervalMs: number): void {
+    this.frameAuditEnabled = this.showPerfStats;
+    if (!this.frameAuditEnabled) return;
+
+    this.frameAudit.frameIntervalMs = frameIntervalMs;
+    this.frameAudit.preCallbackWaitMs = Math.max(0, callbackStartMs - this.lastCallbackEnd);
+    this.frameAudit.callbackStartMs = callbackStartMs;
+    this.frameAudit.callbackCpuMs = 0;
+    this.frameAudit.simSteps = 0;
+    this.frameAudit.accountedMs = 0;
+    this.frameAudit.unaccountedMs = 0;
+
+    for (const phase of FRAME_AUDIT_PHASE_ORDER) {
+      this.frameAudit.phases[phase] = 0;
+    }
+
+    this.frameAuditCursor = callbackStartMs;
+  }
+
+  private closeFramePhase(phase: FrameAuditPhase): void {
+    if (!this.frameAuditEnabled) return;
+
+    const now = performance.now();
+    this.frameAudit.phases[phase] += now - this.frameAuditCursor;
+    this.frameAuditCursor = now;
+  }
+
+  private finalizeFrameAudit(): void {
+    const callbackEnd = performance.now();
+    if (!this.frameAuditEnabled) {
+      this.lastCallbackEnd = callbackEnd;
+      return;
+    }
+
+    this.frameAudit.callbackCpuMs = callbackEnd - this.frameAudit.callbackStartMs;
+    // Keep legacy CPU frame stat aligned with full callback timing.
+    this.perfStats.total = this.frameAudit.callbackCpuMs;
+    this.lastCallbackEnd = callbackEnd;
+
+    let accounted = 0;
+    for (const phase of FRAME_AUDIT_PHASE_ORDER) {
+      accounted += this.frameAudit.phases[phase];
+    }
+    this.frameAudit.accountedMs = accounted;
+    this.frameAudit.unaccountedMs = Math.max(0, this.frameAudit.callbackCpuMs - accounted);
+
+    this.frameAuditDisplay.frameIntervalMs = this.frameAudit.frameIntervalMs;
+    this.frameAuditDisplay.preCallbackWaitMs = this.frameAudit.preCallbackWaitMs;
+    this.frameAuditDisplay.callbackStartMs = this.frameAudit.callbackStartMs;
+    this.frameAuditDisplay.callbackCpuMs = this.frameAudit.callbackCpuMs;
+    this.frameAuditDisplay.simSteps = this.frameAudit.simSteps;
+    this.frameAuditDisplay.accountedMs = this.frameAudit.accountedMs;
+    this.frameAuditDisplay.unaccountedMs = this.frameAudit.unaccountedMs;
+    for (const phase of FRAME_AUDIT_PHASE_ORDER) {
+      this.frameAuditDisplay.phases[phase] = this.frameAudit.phases[phase];
+    }
+  }
+
+  private resetSimBreakdown(): void {
+    for (const phase of SIM_BREAKDOWN_META) {
+      this.simBreakdown[phase.key] = 0;
+    }
+  }
+
   /**
    * Setup pause menu event listeners
    */
@@ -594,6 +777,11 @@ export class Game {
     
     // Apply default quality on startup
     this.applyQuality(this.currentQuality);
+  }
+
+  private setStatsFrozen(frozen: boolean): void {
+    this.isStatsFrozen = frozen;
+    this.frozenPerfHUDHTML = frozen ? this.hud.innerHTML : null;
   }
 
   /**
@@ -636,6 +824,7 @@ export class Game {
     const now = performance.now();
     const frameDelta = now - this.lastFrameTime;
     const frameDeltaSec = Math.min(frameDelta / 1000, this.MAX_FRAME_DELTA_SEC);
+    this.beginFrameAudit(now, frameDelta);
     this.lastFrameTime = now;
     this.frameCount++;
     this.fpsUpdateAccum += frameDelta;
@@ -650,6 +839,12 @@ export class Game {
     // Toggle perf stats with P key
     if (this.input.wasKeyJustPressed('KeyP')) {
       this.showPerfStats = !this.showPerfStats;
+      if (!this.showPerfStats) {
+        this.setStatsFrozen(false);
+      }
+    }
+    if (this.showPerfStats && this.input.wasKeyJustPressed('KeyF')) {
+      this.setStatsFrozen(!this.isStatsFrozen);
     }
 
     // Toggle anti-aliasing with L key
@@ -783,10 +978,13 @@ export class Game {
     } else {
       this.pauseHint.classList.add('hidden');
     }
+    this.closeFramePhase('frameBookkeeping');
 
     // Skip game updates when paused
     if (this.isPaused) {
       this.simulationAccumulator = 0;
+      this.closeFramePhase('gameplay');
+      this.finalizeFrameAudit();
       return;
     }
 
@@ -848,17 +1046,18 @@ export class Game {
       this.input.setSensitivityMultiplier(1.0);
     }
 
-    const frameStart = performance.now();
     let t0: number;
     const timeScale = this.isSlowdown ? this.SLOWDOWN_FACTOR : 1.0;
 
     // Handle grapple input once per render frame (edge-triggered input state)
     this.handleGrapple();
+    this.closeFramePhase('gameplay');
 
     // Run fixed simulation steps independent of render FPS.
     this.simulationAccumulator += frameDeltaSec;
     this.perfStats.physics = 0;
     this.perfStats.particles = 0;
+    this.resetSimBreakdown();
 
     let simSteps = 0;
     while (this.simulationAccumulator >= this.FIXED_STEP && simSteps < this.MAX_SIM_STEPS) {
@@ -870,6 +1069,8 @@ export class Game {
       // Drop excess lag to prevent a spiral-of-death after large frame hitches.
       this.simulationAccumulator = Math.min(this.simulationAccumulator, this.FIXED_STEP);
     }
+    this.frameAudit.simSteps = simSteps;
+    this.closeFramePhase('fixedSimulation');
 
     // Level 0 portal stress test controls (after simulation updates)
     if (this.player.currentLevelId === 0) {
@@ -922,6 +1123,7 @@ export class Game {
 
     // Start GPU timing for all render operations
     this.startGPUTimer();
+    this.closeFramePhase('renderSetup');
 
     // Render portal views with level culling
     // Each portal only renders its destination level for GPU efficiency
@@ -967,6 +1169,7 @@ export class Game {
       this.portalRenderer.setMinPixelWidthScaleCallback((scale) => this.levelManager.setMinPixelWidthScale(scale));
     }
     this.perfStats.portalRender = performance.now() - t0;
+    this.closeFramePhase('portalRender');
 
     // Render main view - show only current level
     t0 = performance.now();
@@ -980,6 +1183,7 @@ export class Game {
     }
     this.renderer.render(this.scene, this.camera);
     this.perfStats.mainRender = performance.now() - t0;
+    this.closeFramePhase('mainRender');
     
     // Apply dithering post-process to final output (reduces color banding)
     t0 = performance.now();
@@ -991,6 +1195,7 @@ export class Game {
       }
     }
     this.perfStats.postProcess = performance.now() - t0;
+    this.closeFramePhase('postProcess');
 
     // End GPU timing
     this.endGPUTimer();
@@ -1005,22 +1210,30 @@ export class Game {
       this.grappleSystem.update(this.player.position, this.camera, 0, timeScale);
     }
     
-    this.perfStats.total = performance.now() - frameStart;
+    this.closeFramePhase('restoreState');
 
     // Update HUD
     this.updateHUD();
+    this.closeFramePhase('hud');
+    this.finalizeFrameAudit();
   };
 
   private simulateFixedStep(baseDt: number, timeScale: number): void {
     const dt = baseDt * timeScale;
+    const stepStart = performance.now();
+    let stepCategorizedMs = 0;
 
     // Physics timing
     let t0 = performance.now();
     this.world.step();
-    this.perfStats.physics += performance.now() - t0;
+    const physicsMs = performance.now() - t0;
+    this.perfStats.physics += physicsMs;
+    this.simBreakdown.physics += physicsMs;
+    stepCategorizedMs += physicsMs;
 
     // Process any pending level changes AFTER physics step
     // This prevents modifying physics world during step
+    t0 = performance.now();
     if (this.levelManager.processPendingLevelChanges()) {
       // Sync gamma mode for any new portals from loaded levels
       this.updatePortalGammaMode();
@@ -1034,8 +1247,12 @@ export class Game {
       this.updatePortalGammaMode();
       this.updatePortalRenderTargetType();
     }
+    const levelStreamingMs = performance.now() - t0;
+    this.simBreakdown.levelStreaming += levelStreamingMs;
+    stepCategorizedMs += levelStreamingMs;
 
     // Check if grappling for physics mode
+    t0 = performance.now();
     const isGrappling = this.grappleSystem.isActive();
 
     if (isGrappling) {
@@ -1069,6 +1286,9 @@ export class Game {
 
     // Check death plane (fade out / respawn)
     this.checkDeathPlane(dt);
+    const playerMs = performance.now() - t0;
+    this.simBreakdown.player += playerMs;
+    stepCategorizedMs += playerMs;
 
     // Update portal effects (lightning, expansion)
     t0 = performance.now();
@@ -1082,7 +1302,10 @@ export class Game {
     for (const portal of allPortals) {
       portal.update(dt, playerPos);
     }
-    this.perfStats.particles += performance.now() - t0;
+    const portalsMs = performance.now() - t0;
+    this.perfStats.particles += portalsMs;
+    this.simBreakdown.portals += portalsMs;
+    stepCategorizedMs += portalsMs;
 
     // Update Level 0 animated blocks (if player is in Level 0)
     if (this.player.currentLevelId === 0) {
@@ -1092,6 +1315,7 @@ export class Game {
       }
     }
 
+    t0 = performance.now();
     // Check portal crossings (after physics so crossing detection works correctly)
     this.checkPortalCrossings(dt);
 
@@ -1101,6 +1325,13 @@ export class Game {
     // Update grapple visuals AFTER portal crossings so line is correct after teleport
     // Pass dt and timeScale for launch/retract animations to respect slowdown
     this.grappleSystem.update(this.player.position, this.camera, dt, timeScale);
+    const interactionsMs = performance.now() - t0;
+    this.simBreakdown.interactions += interactionsMs;
+    stepCategorizedMs += interactionsMs;
+
+    const stepTotalMs = performance.now() - stepStart;
+    const uncategorizedMs = Math.max(0, stepTotalMs - stepCategorizedMs);
+    this.simBreakdown.other += uncategorizedMs;
   }
 
   private handleGrapple(): void {
@@ -1117,7 +1348,8 @@ export class Game {
       if (!this.grappleSystem.isActive()) {
         // Try to fire grapple (extended range during slowdown)
         const portals = this.levelManager.getAllPortals();
-        const didFire = this.grappleSystem.fire(this.camera, portals, rangeMultiplier);
+        const grappleTargets = this.levelManager.getGrappleRaycastCandidates();
+        const didFire = this.grappleSystem.fire(this.camera, portals, grappleTargets, rangeMultiplier);
         
         if (didFire) {
           // Start swing physics - transfers current velocity to swing system
@@ -1565,6 +1797,9 @@ export class Game {
   private updateHUD(): void {
     // Debug overlay - hidden by default, toggle with P
     if (this.showPerfStats) {
+      if (this.isStatsFrozen && this.frozenPerfHUDHTML) {
+        this.hud.innerHTML = this.frozenPerfHUDHTML;
+      } else {
       const pos = this.camera.position;
       const vel = this.player.getVelocity();
       const speed = vel.length().toFixed(2);
@@ -1630,9 +1865,57 @@ export class Game {
       
       // Calculate ms per megapixel for non-linear scaling analysis
       const msPerMpx = rt.megapixels > 0 ? (this.perfStats.gpuTime / rt.megapixels).toFixed(2) : '?';
+      const audit = this.frameAuditDisplay;
+      const statsFreezeHint = this.isStatsFrozen ? 'F: Resume Stats' : 'F: Pause Stats';
+      const frameBudgetMs = this.TARGET_FRAME_MS;
+      const cpuBudgetDelta = audit.callbackCpuMs - frameBudgetMs;
+      const cpuBudgetLabel = cpuBudgetDelta <= 0
+        ? `${Math.abs(cpuBudgetDelta).toFixed(2)}ms headroom`
+        : `${cpuBudgetDelta.toFixed(2)}ms over`;
+      const budgetPctRaw = frameBudgetMs > 0 ? (audit.callbackCpuMs / frameBudgetMs) * 100 : 0;
+      const budgetPct = Math.max(0, Math.min(100, budgetPctRaw));
+      const budgetColor = budgetPctRaw <= 85 ? '#26d07c' : budgetPctRaw <= 100 ? '#ffc857' : '#ff5d5d';
+      const phaseRows = FRAME_AUDIT_PHASE_META.map(meta => {
+        const ms = audit.phases[meta.key];
+        const pct = audit.callbackCpuMs > 0 ? (ms / audit.callbackCpuMs) * 100 : 0;
+        return { ...meta, ms, pct };
+      });
+      const phaseStackHtml = phaseRows
+        .filter(phase => phase.pct > 0.2)
+        .map(phase =>
+          `<div class="hud-audit-stack-seg" style="width:${phase.pct.toFixed(2)}%; background:${phase.color};" title="${phase.label}: ${phase.ms.toFixed(2)}ms (${phase.pct.toFixed(1)}%)"></div>`
+        )
+        .join('');
+      const unaccountedPct = audit.callbackCpuMs > 0 ? (audit.unaccountedMs / audit.callbackCpuMs) * 100 : 0;
+      const unaccountedStackHtml = unaccountedPct > 0.2
+        ? `<div class="hud-audit-stack-seg" style="width:${unaccountedPct.toFixed(2)}%; background:#9aa0a6;" title="Unaccounted: ${audit.unaccountedMs.toFixed(3)}ms (${unaccountedPct.toFixed(1)}%)"></div>`
+        : '';
+      const phaseLegendHtml = phaseRows
+        .map(phase =>
+          `<span class="hud-audit-chip"><span class="hud-audit-chip-left"><span class="hud-audit-dot" style="background:${phase.color};"></span><span class="hud-audit-chip-name">${phase.shortLabel}</span></span><span class="hud-audit-chip-metric">${phase.ms.toFixed(2)}ms (${phase.pct.toFixed(0)}%)</span></span>`
+        )
+        .join('');
+      const unaccountedLegendHtml = `<span class="hud-audit-chip"><span class="hud-audit-chip-left"><span class="hud-audit-dot" style="background:#9aa0a6;"></span><span class="hud-audit-chip-name">Unacct</span></span><span class="hud-audit-chip-metric">${audit.unaccountedMs.toFixed(3)}ms (${unaccountedPct.toFixed(0)}%)</span></span>`;
+      const simTotalMs = SIM_BREAKDOWN_META.reduce((sum, meta) => sum + this.simBreakdown[meta.key], 0);
+      const simRows = SIM_BREAKDOWN_META.map(meta => {
+        const ms = this.simBreakdown[meta.key];
+        const pct = simTotalMs > 0 ? (ms / simTotalMs) * 100 : 0;
+        return { ...meta, ms, pct };
+      });
+      const simStackHtml = simRows
+        .filter(phase => phase.pct > 0.2)
+        .map(phase =>
+          `<div class="hud-audit-stack-seg" style="width:${phase.pct.toFixed(2)}%; background:${phase.color};" title="${phase.label}: ${phase.ms.toFixed(2)}ms (${phase.pct.toFixed(1)}%)"></div>`
+        )
+        .join('');
+      const simLegendHtml = simRows
+        .map(phase =>
+          `<span class="hud-audit-chip"><span class="hud-audit-chip-left"><span class="hud-audit-dot" style="background:${phase.color};"></span><span class="hud-audit-chip-name">${phase.shortLabel}</span></span><span class="hud-audit-chip-metric">${phase.ms.toFixed(2)}ms (${phase.pct.toFixed(0)}%)</span></span>`
+        )
+        .join('');
       
       this.hud.innerHTML = `
-        <span style="color: #888">P to hide debug | L: AA | R: Res</span><br>
+        <span style="color: #888">P to hide debug | ${statsFreezeHint} | L: AA | R: Res</span><br>
         <br>
         FPS: ${this.fps} | Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)}) | Quality: ${qualityLabel} | Res: ${resScale}<br>
         Velocity: (${fmt(vel.x, 2)}, ${fmt(vel.y, 2)}, ${fmt(vel.z, 2)}) | Speed: ${speed}<br>
@@ -1640,9 +1923,38 @@ export class Game {
         Loaded Levels: [${loadedLevels}]${level0Section}<br>
         <br>
         <span style="color: #ff8800">== PERFORMANCE ==</span><br>
-        CPU Frame: ${this.perfStats.total.toFixed(2)}ms | GPU: ${gpuTimeStr} | Actual: ${actualFrameTime}ms<br>
+        CPU Frame: ${audit.callbackCpuMs.toFixed(2)}ms | GPU: ${gpuTimeStr} | Actual: ${actualFrameTime}ms<br>
         Physics: ${this.perfStats.physics.toFixed(2)}ms | Particles: ${this.perfStats.particles.toFixed(2)}ms<br>
         Portal Render: ${this.perfStats.portalRender.toFixed(2)}ms | Main: ${this.perfStats.mainRender.toFixed(2)}ms | Post: ${this.perfStats.postProcess.toFixed(2)}ms<br>
+        <div class="hud-audit-card">
+          <div class="hud-audit-row">
+            <span>Frame Budget (240 FPS)</span>
+            <span style="color: ${cpuBudgetDelta <= 0 ? '#26d07c' : '#ff8a8a'}">${audit.callbackCpuMs.toFixed(2)}ms / ${frameBudgetMs.toFixed(2)}ms</span>
+          </div>
+          <div class="hud-audit-bar">
+            <div class="hud-audit-fill" style="width:${budgetPct.toFixed(1)}%; background:${budgetColor};"></div>
+          </div>
+          <div class="hud-audit-sub">
+            ${cpuBudgetLabel} | Accounted ${audit.accountedMs.toFixed(2)}ms | Unaccounted ${audit.unaccountedMs.toFixed(3)}ms
+          </div>
+          <div class="hud-audit-row" style="margin-top: 6px;">
+            <span>Frame Composition</span>
+            <span>Sim Steps ${audit.simSteps} | rAF ${audit.frameIntervalMs.toFixed(2)}ms</span>
+          </div>
+          <div class="hud-audit-bar">
+            <div class="hud-audit-stack">${phaseStackHtml}${unaccountedStackHtml}</div>
+          </div>
+          <div class="hud-audit-sub">Wait before callback: ${audit.preCallbackWaitMs.toFixed(2)}ms</div>
+          <div class="hud-audit-legend">${phaseLegendHtml}${unaccountedLegendHtml}</div>
+          <div class="hud-audit-row" style="margin-top: 6px;">
+            <span>Sim Breakdown</span>
+            <span>${simTotalMs.toFixed(2)}ms total</span>
+          </div>
+          <div class="hud-audit-bar">
+            <div class="hud-audit-stack">${simStackHtml}</div>
+          </div>
+          <div class="hud-audit-legend">${simLegendHtml}</div>
+        </div>
         Draw Calls: ${info.render.calls} | Triangles: ${(info.render.triangles / 1000).toFixed(1)}k | Textures: ${info.memory.textures} | LineMats: ${lineMaterialCount}<br>
         Portals: ${allPortals.length} total, ${visiblePortals} visible | Max Res: ${portalRes}${portalResOverride} | Portal RT: ${portalRTFormat}<br>
         <br>
@@ -1662,6 +1974,10 @@ export class Game {
         I: RawPass ${toggleStatus(this.debugToggles.rawPassthrough)} | O: NearestFilter ${toggleStatus(this.debugToggles.nearestFilter)} <span style="color: #888">(1 vs 4 texel fetches)</span><br>
         G: PortalGamma ${toggleStatus(this.debugToggles.portalGamma)} <span style="color: #888">(try OFF if portals look too bright)</span>
       `;
+        if (this.isStatsFrozen) {
+          this.frozenPerfHUDHTML = this.hud.innerHTML;
+        }
+      }
     } else {
       this.hud.innerHTML = '';
     }
@@ -1692,7 +2008,8 @@ export class Game {
     // Update grapple range indicator (uses extended range during slowdown)
     const rangeMultiplier = this.isSlowdown ? this.SLOWDOWN_RANGE_MULTIPLIER : 1.0;
     const allPortals = this.levelManager.getAllPortals();
-    if (this.isGrappleUnlocked && this.grappleSystem.hasTargetInRange(this.camera, allPortals, rangeMultiplier)) {
+    const grappleTargets = this.levelManager.getGrappleRaycastCandidates();
+    if (this.isGrappleUnlocked && this.grappleSystem.hasTargetInRange(this.camera, allPortals, grappleTargets, rangeMultiplier)) {
       this.grappleIndicator.classList.add('in-range');
     } else {
       this.grappleIndicator.classList.remove('in-range');

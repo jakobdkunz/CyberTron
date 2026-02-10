@@ -28,6 +28,10 @@ export class LevelManager {
   private currentResolution = { width: window.innerWidth, height: window.innerHeight };
   // Last applied line min-pixel-width scale
   private currentMinPixelWidthScale = 1.0;
+  // Cached, prefiltered objects for grapple raycasts.
+  private grappleRaycastCandidates: THREE.Object3D[] = [];
+  private grappleRaycastVersions: Map<number, number> = new Map();
+  private grappleRaycastLoadedLevelCount = 0;
 
   constructor(scene: THREE.Scene, world: RAPIER.World) {
     this.scene = scene;
@@ -306,6 +310,17 @@ export class LevelManager {
   }
 
   /**
+   * Get cached list of objects eligible for grapple raycasts.
+   * Rebuilds only when loaded levels or their content versions change.
+   */
+  getGrappleRaycastCandidates(): THREE.Object3D[] {
+    if (!this.isGrappleRaycastCacheValid()) {
+      this.rebuildGrappleRaycastCandidates();
+    }
+    return this.grappleRaycastCandidates;
+  }
+
+  /**
    * Get portals from a specific level
    */
   getPortalsInLevel(levelId: number): Portal[] {
@@ -437,5 +452,85 @@ export class LevelManager {
       }
     }
     return count;
+  }
+
+  private isGrappleRaycastCacheValid(): boolean {
+    if (this.grappleRaycastLoadedLevelCount !== this.loadedLevels.size) return false;
+    if (this.grappleRaycastVersions.size !== this.loadedLevels.size) return false;
+
+    for (const levelId of this.loadedLevels) {
+      const level = this.levels.get(levelId);
+      if (!level || !level.loaded) return false;
+      if (level.loading) return false;
+      if (this.grappleRaycastVersions.get(levelId) !== level.getContentVersion()) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  private rebuildGrappleRaycastCandidates(): void {
+    const candidates: THREE.Object3D[] = [];
+    const seen = new Set<THREE.Object3D>();
+    this.grappleRaycastVersions.clear();
+
+    for (const levelId of this.loadedLevels) {
+      const level = this.levels.get(levelId);
+      if (!level || !level.loaded) continue;
+
+      this.grappleRaycastVersions.set(levelId, level.getContentVersion());
+
+      for (const root of level.getObjects()) {
+        root.traverse((obj) => {
+          if (!this.isGrappleRaycastCandidate(obj)) return;
+          if (seen.has(obj)) return;
+          seen.add(obj);
+          candidates.push(obj);
+        });
+      }
+
+      for (const signpost of level.getSignposts()) {
+        signpost.mesh.traverse((obj) => {
+          if (!this.isGrappleRaycastCandidate(obj)) return;
+          if (seen.has(obj)) return;
+          seen.add(obj);
+          candidates.push(obj);
+        });
+      }
+    }
+
+    this.grappleRaycastCandidates = candidates;
+    this.grappleRaycastLoadedLevelCount = this.loadedLevels.size;
+  }
+
+  private isGrappleRaycastCandidate(obj: THREE.Object3D): boolean {
+    if (!this.isMeshLikeRaycastTarget(obj)) return false;
+    if (this.isLineLikeObject(obj)) return false;
+    if (this.hasGrappleExclusionInAncestry(obj)) return false;
+    return true;
+  }
+
+  private isMeshLikeRaycastTarget(obj: THREE.Object3D): boolean {
+    const meshLike = obj as THREE.Object3D & { isMesh?: boolean; isInstancedMesh?: boolean };
+    return meshLike.isMesh === true || meshLike.isInstancedMesh === true;
+  }
+
+  private isLineLikeObject(obj: THREE.Object3D): boolean {
+    if (obj instanceof THREE.Line) return true;
+    if ((obj as { isLineSegments2?: boolean }).isLineSegments2) return true;
+    return obj.type === 'Line2' || obj.type === 'LineSegments2';
+  }
+
+  private hasGrappleExclusionInAncestry(obj: THREE.Object3D): boolean {
+    let current: THREE.Object3D | null = obj;
+    while (current) {
+      if (current.userData.noGrapple) return true;
+      if (current.userData.isPortal) return true;
+      if (current.userData.isGrappleVisual) return true;
+      if (current instanceof THREE.Points) return true;
+      current = current.parent;
+    }
+    return false;
   }
 }

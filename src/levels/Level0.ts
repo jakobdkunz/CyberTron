@@ -10,6 +10,20 @@ const PORTAL_COLORS = [
   0xff00ff, 0x00ffff, 0xff8800, 0x88ff00,
   0x0088ff, 0xff0088, 0x8800ff, 0x00ff88,
 ];
+const LEVEL0_COLORS = {
+  ground: 0x070b14,
+  portalFrame: 0x1a2238,
+  entryPlatform: 0x0d1422,
+  instructionSign: 0x1a2030,
+};
+const PLATFORM_ROW_COLORS = [
+  0x102236,
+  0x12312e,
+  0x2f1f3d,
+  0x3d271a,
+  0x1f2f44,
+  0x2b3b1f,
+];
 
 interface PortalPair {
   portalA: Portal;
@@ -50,27 +64,27 @@ export class Level0 extends LevelChunk {
     this.sceneRef = scene;
     this.worldRef = world;
 
-    // Ground - near-black with warm tint
-    this.createGround(scene, world, 150, 0x060402);
+    // Ground - cool near-black for portal contrast
+    this.createGround(scene, world, 150, LEVEL0_COLORS.ground);
 
     // === Entry Portal from Hub (Level 1) ===
     this.createBox(
       scene, world,
       new THREE.Vector3(-2.5, 2.5, 20),
       new THREE.Vector3(0.5, 5, 0.5),
-      0x080502
+      LEVEL0_COLORS.portalFrame
     );
     this.createBox(
       scene, world,
       new THREE.Vector3(2.5, 2.5, 20),
       new THREE.Vector3(0.5, 5, 0.5),
-      0x080502
+      LEVEL0_COLORS.portalFrame
     );
     this.createBox(
       scene, world,
       new THREE.Vector3(0, 5.5, 20),
       new THREE.Vector3(6, 0.5, 0.5),
-      0x080502
+      LEVEL0_COLORS.portalFrame
     );
 
     this.addPortal(
@@ -86,13 +100,13 @@ export class Level0 extends LevelChunk {
       scene, world,
       new THREE.Vector3(0, 0.25, 15),
       new THREE.Vector3(10, 0.5, 10),
-      0x060403
+      LEVEL0_COLORS.entryPlatform
     );
 
     // Instructions sign
     const instructionGeo = new THREE.PlaneGeometry(12, 3);
     const instructionMat = new THREE.MeshBasicMaterial({ 
-      color: 0x030303,
+      color: LEVEL0_COLORS.instructionSign,
       side: THREE.DoubleSide 
     });
     const instructionSign = new THREE.Mesh(instructionGeo, instructionMat);
@@ -181,13 +195,14 @@ export class Level0 extends LevelChunk {
     // Create platforms at each portal height
     for (let i = 0; i < this.gridSize; i++) {
       const y = 0.5 + i * 5;
+      const rowColor = PLATFORM_ROW_COLORS[i % PLATFORM_ROW_COLORS.length];
       
       // Left platform
       this.createBox(
         this.sceneRef, this.worldRef,
         new THREE.Vector3(-25, y, -20),
         new THREE.Vector3(6, 1, this.gridSize * GRID_SPACING + 4),
-        0x030406
+        rowColor
       );
       
       // Right platform
@@ -195,7 +210,7 @@ export class Level0 extends LevelChunk {
         this.sceneRef, this.worldRef,
         new THREE.Vector3(25, y, -20),
         new THREE.Vector3(6, 1, this.gridSize * GRID_SPACING + 4),
-        0x030406
+        rowColor
       );
     }
   }

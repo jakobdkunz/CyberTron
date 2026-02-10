@@ -22,6 +22,7 @@ export abstract class LevelChunk {
   private buildSteps: Array<() => void> = [];
   private objectsVisibilityState: boolean | null = null;
   private portalsVisibilityState: boolean | null = null;
+  private contentVersion = 0;
   
   // Death plane configuration - if set, player respawns when falling below threshold
   protected deathPlane: DeathPlaneConfig | null = null;
@@ -141,6 +142,7 @@ export abstract class LevelChunk {
     this.buildSteps = [];
     this.objectsVisibilityState = null;
     this.portalsVisibilityState = null;
+    this.contentVersion++;
   }
 
   /**
@@ -211,6 +213,7 @@ export abstract class LevelChunk {
     }
     scene.add(mesh);
     this.objects.push(mesh);
+    this.contentVersion++;
   }
 
   /**
@@ -241,6 +244,7 @@ export abstract class LevelChunk {
     }
     portal.createCollider(world); // Create physics collision for border
     this.portals.push(portal);
+    this.contentVersion++;
     return portal;
   }
 
@@ -335,7 +339,23 @@ export abstract class LevelChunk {
     const signpost = new Signpost(worldPosition, message, options);
     scene.add(signpost.mesh);
     this.signposts.push(signpost);
+    this.contentVersion++;
     return signpost;
+  }
+
+  /**
+   * Get root scene objects tracked by this level.
+   * Callers may traverse these to build filtered runtime indices.
+   */
+  getObjects(): THREE.Object3D[] {
+    return this.objects;
+  }
+
+  /**
+   * Monotonic content version for cache invalidation when objects are added/removed.
+   */
+  getContentVersion(): number {
+    return this.contentVersion;
   }
 
   /**

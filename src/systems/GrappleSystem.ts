@@ -17,6 +17,7 @@ const RETRACT_DURATION = 0.075;     // 75ms retract animation (2x faster)
 const PORTAL_BEND_SMOOTHNESS = 6;   // Number of points in portal bend curve
 const CABLE_SPARK_COUNT = 60;       // Sparks that emanate from cable
 const BURST_SPARK_COUNT = 20;       // Sparks on launch/hit bursts
+const MAX_CABLE_SEGMENTS = 48;      // Max dynamic cable segments per mesh
 
 // Magic cable shader - creates flowing icy energy effect
 const cableVertexShader = `
@@ -26,9 +27,15 @@ varying vec3 vNormal;
 
 void main() {
   vUv = uv;
-  vPosition = position;
-  vNormal = normalize(normalMatrix * normal);
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vec3 transformed = position;
+  vec3 transformedNormal = normal;
+  #ifdef USE_INSTANCING
+    transformed = (instanceMatrix * vec4(transformed, 1.0)).xyz;
+    transformedNormal = normalize(mat3(instanceMatrix) * transformedNormal);
+  #endif
+  vPosition = transformed;
+  vNormal = normalize(normalMatrix * transformedNormal);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(transformed, 1.0);
 }
 `;
 
@@ -187,11 +194,18 @@ export class GrappleSystem {
   private retractPortalExit: THREE.Vector3 | null = null;   // Exit point on portal
   private retractTotalDistance = 0;
   
-  // Cable meshes - using tube geometry for thickness
-  private cableMeshMain: THREE.Mesh | null = null;      // First segment (before any portal)
-  private cableMeshPortal: THREE.Mesh | null = null;    // Remaining segments (through portals)
-  private cableGlowMain: THREE.Mesh | null = null;      // Outer glow for main cable
-  private cableGlowPortal: THREE.Mesh | null = null;    // Outer glow for portal cable
+  // Cable meshes - persistent instanced cylinders (avoid per-frame geometry rebuild/dispose)
+  private cableMeshMain: THREE.InstancedMesh | null = null;      // First segment (before any portal)
+  private cableMeshPortal: THREE.InstancedMesh | null = null;    // Remaining segments (through portals)
+  private cableGlowMain: THREE.InstancedMesh | null = null;      // Outer glow for main cable
+  private cableGlowPortal: THREE.InstancedMesh | null = null;    // Outer glow for portal cable
+  private cableSegmentGeometry: THREE.CylinderGeometry | null = null;
+  private readonly cableUpAxis = new THREE.Vector3(0, 1, 0);
+  private readonly scratchCableDir = new THREE.Vector3();
+  private readonly scratchCableMid = new THREE.Vector3();
+  private readonly scratchCableScale = new THREE.Vector3();
+  private readonly scratchCableQuat = new THREE.Quaternion();
+  private readonly scratchCableMatrix = new THREE.Matrix4();
   
   // Cable sparks - emanate outward from cable like portal sparks
   private energyParticles: THREE.Points | null = null;
@@ -225,6 +239,8 @@ export class GrappleSystem {
   
   // Raycaster for finding targets
   private raycaster = new THREE.Raycaster();
+  private raycastIntersections: THREE.Intersection[] = [];
+  private scratchRayDirection = new THREE.Vector3();
   
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -272,9 +288,16 @@ export class GrappleSystem {
   }
   
   private createVisuals(): void {
-    // Main cable mesh - will be updated with tube geometry each frame
-    const dummyGeo = new THREE.BufferGeometry();
-    this.cableMeshMain = new THREE.Mesh(dummyGeo, this.cableMaterial);
+    // Shared unit cylinder: scaled/rotated per instance each frame.
+    this.cableSegmentGeometry = new THREE.CylinderGeometry(1, 1, 1, CABLE_SEGMENTS, 1, true);
+
+    this.cableMeshMain = new THREE.InstancedMesh(
+      this.cableSegmentGeometry,
+      this.cableMaterial,
+      MAX_CABLE_SEGMENTS
+    );
+    this.cableMeshMain.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.cableMeshMain.count = 0;
     this.cableMeshMain.visible = false;
     this.cableMeshMain.frustumCulled = false;
     this.cableMeshMain.userData.isGrappleVisual = true;
@@ -282,7 +305,13 @@ export class GrappleSystem {
     this.scene.add(this.cableMeshMain);
     
     // Portal cable mesh
-    this.cableMeshPortal = new THREE.Mesh(dummyGeo.clone(), this.cableMaterial.clone());
+    this.cableMeshPortal = new THREE.InstancedMesh(
+      this.cableSegmentGeometry,
+      this.cableMaterial.clone(),
+      MAX_CABLE_SEGMENTS
+    );
+    this.cableMeshPortal.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.cableMeshPortal.count = 0;
     this.cableMeshPortal.visible = false;
     this.cableMeshPortal.frustumCulled = false;
     this.cableMeshPortal.userData.isGrappleVisual = true;
@@ -290,14 +319,26 @@ export class GrappleSystem {
     this.scene.add(this.cableMeshPortal);
     
     // Outer glow meshes - slightly larger radius for glow effect
-    this.cableGlowMain = new THREE.Mesh(dummyGeo.clone(), this.glowMaterial);
+    this.cableGlowMain = new THREE.InstancedMesh(
+      this.cableSegmentGeometry,
+      this.glowMaterial,
+      MAX_CABLE_SEGMENTS
+    );
+    this.cableGlowMain.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.cableGlowMain.count = 0;
     this.cableGlowMain.visible = false;
     this.cableGlowMain.frustumCulled = false;
     this.cableGlowMain.userData.isGrappleVisual = true;
     this.cableGlowMain.renderOrder = 99;
     this.scene.add(this.cableGlowMain);
     
-    this.cableGlowPortal = new THREE.Mesh(dummyGeo.clone(), this.glowMaterial.clone());
+    this.cableGlowPortal = new THREE.InstancedMesh(
+      this.cableSegmentGeometry,
+      this.glowMaterial.clone(),
+      MAX_CABLE_SEGMENTS
+    );
+    this.cableGlowPortal.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.cableGlowPortal.count = 0;
     this.cableGlowPortal.visible = false;
     this.cableGlowPortal.frustumCulled = false;
     this.cableGlowPortal.userData.isGrappleVisual = true;
@@ -641,26 +682,15 @@ export class GrappleSystem {
   }
   
   /**
-   * Create tube geometry from a path of points
-   */
-  private createTubeFromPath(points: THREE.Vector3[], radius: number = CABLE_RADIUS): THREE.TubeGeometry | null {
-    if (points.length < 2) return null;
-    
-    // Create a smooth curve through the points
-    const curve = new THREE.CatmullRomCurve3(points, false, 'catmullrom', 0.5);
-    
-    // Calculate tube segments based on path length
-    const pathLength = curve.getLength();
-    const tubularSegments = Math.max(4, Math.floor(pathLength * 8));
-    
-    return new THREE.TubeGeometry(curve, tubularSegments, radius, CABLE_SEGMENTS, false);
-  }
-  
-  /**
    * Try to fire grapple from camera position/direction
    * Returns true if grapple attached to something
    */
-  fire(camera: THREE.PerspectiveCamera, portals: Portal[], rangeMultiplier: number = 1.0): boolean {
+  fire(
+    camera: THREE.PerspectiveCamera,
+    portals: Portal[],
+    raycastTargets: THREE.Object3D[],
+    rangeMultiplier: number = 1.0
+  ): boolean {
     // Cast ray from camera center
     this.raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
     
@@ -670,6 +700,7 @@ export class GrappleSystem {
     this.target = this.portalAwareRaycast(
       camera.position.clone(),
       this.raycaster.ray.direction.clone(),
+      raycastTargets,
       portals,
       maxDistance,
       camera
@@ -694,7 +725,7 @@ export class GrappleSystem {
       this.emitBurstSparks(handPos, grappleDir);
       
       // IMMEDIATELY initialize geometry with small initial length
-      // This prevents showing stale geometry for one frame and ensures valid tube geometry
+      // This prevents showing stale geometry for one frame and ensures valid cable segment transforms
       const goesThruPortal = this.target.segments[0]?.portal !== undefined;
       // Use small initial distance (not 0) to ensure valid geometry pointing in correct direction
       const initialDistance = 0.1; // Small but visible initial cable
@@ -976,7 +1007,12 @@ export class GrappleSystem {
   /**
    * Check if there's a valid grapple target in range (without firing)
    */
-  hasTargetInRange(camera: THREE.PerspectiveCamera, portals: Portal[], rangeMultiplier: number = 1.0): boolean {
+  hasTargetInRange(
+    camera: THREE.PerspectiveCamera,
+    portals: Portal[],
+    raycastTargets: THREE.Object3D[],
+    rangeMultiplier: number = 1.0
+  ): boolean {
     // Don't show indicator while already grappling
     if (this.isGrappling) return false;
     
@@ -989,6 +1025,7 @@ export class GrappleSystem {
     const potentialTarget = this.portalAwareRaycast(
       camera.position.clone(),
       this.raycaster.ray.direction.clone(),
+      raycastTargets,
       portals,
       maxDistance,
       camera
@@ -1722,23 +1759,8 @@ export class GrappleSystem {
    */
   private updateMainCableMesh(path: THREE.Vector3[]): void {
     if (!this.cableMeshMain || !this.cableGlowMain) return;
-    
-    const oldGeo = this.cableMeshMain.geometry;
-    const newGeo = this.createTubeFromPath(path, CABLE_RADIUS);
-    
-    if (newGeo) {
-      this.cableMeshMain.geometry = newGeo;
-      if (oldGeo) oldGeo.dispose();
-    }
-    
-    // Update glow mesh with slightly larger radius
-    const oldGlowGeo = this.cableGlowMain.geometry;
-    const newGlowGeo = this.createTubeFromPath(path, CABLE_RADIUS * 1.5);
-    
-    if (newGlowGeo) {
-      this.cableGlowMain.geometry = newGlowGeo;
-      if (oldGlowGeo) oldGlowGeo.dispose();
-    }
+    this.updateCableInstances(this.cableMeshMain, path, CABLE_RADIUS);
+    this.updateCableInstances(this.cableGlowMain, path, CABLE_RADIUS * 1.5);
   }
   
   /**
@@ -1746,23 +1768,43 @@ export class GrappleSystem {
    */
   private updatePortalCableMesh(path: THREE.Vector3[]): void {
     if (!this.cableMeshPortal || !this.cableGlowPortal) return;
-    
-    const oldGeo = this.cableMeshPortal.geometry;
-    const newGeo = this.createTubeFromPath(path, CABLE_RADIUS);
-    
-    if (newGeo) {
-      this.cableMeshPortal.geometry = newGeo;
-      if (oldGeo) oldGeo.dispose();
+    this.updateCableInstances(this.cableMeshPortal, path, CABLE_RADIUS);
+    this.updateCableInstances(this.cableGlowPortal, path, CABLE_RADIUS * 1.5);
+  }
+
+  /**
+   * Update instanced cable transforms from a polyline path.
+   * Each segment is rendered as one scaled+rotated unit cylinder instance.
+   */
+  private updateCableInstances(mesh: THREE.InstancedMesh, path: THREE.Vector3[], radius: number): void {
+    if (path.length < 2) {
+      mesh.count = 0;
+      return;
     }
-    
-    // Update glow mesh with slightly larger radius
-    const oldGlowGeo = this.cableGlowPortal.geometry;
-    const newGlowGeo = this.createTubeFromPath(path, CABLE_RADIUS * 1.5);
-    
-    if (newGlowGeo) {
-      this.cableGlowPortal.geometry = newGlowGeo;
-      if (oldGlowGeo) oldGlowGeo.dispose();
+
+    let segmentCount = 0;
+    for (let i = 1; i < path.length; i++) {
+      this.scratchCableDir.subVectors(path[i], path[i - 1]);
+      const segmentLength = this.scratchCableDir.length();
+      if (segmentLength <= 0.0001) continue;
+      if (segmentCount >= MAX_CABLE_SEGMENTS) break;
+
+      this.scratchCableDir.multiplyScalar(1 / segmentLength);
+      this.scratchCableMid.addVectors(path[i], path[i - 1]).multiplyScalar(0.5);
+      this.scratchCableQuat.setFromUnitVectors(this.cableUpAxis, this.scratchCableDir);
+      this.scratchCableScale.set(radius, segmentLength, radius);
+      this.scratchCableMatrix.compose(
+        this.scratchCableMid,
+        this.scratchCableQuat,
+        this.scratchCableScale
+      );
+
+      mesh.setMatrixAt(segmentCount, this.scratchCableMatrix);
+      segmentCount++;
     }
+
+    mesh.count = segmentCount;
+    mesh.instanceMatrix.needsUpdate = true;
   }
   
   /**
@@ -1946,6 +1988,7 @@ export class GrappleSystem {
   private portalAwareRaycast(
     origin: THREE.Vector3,
     direction: THREE.Vector3,
+    raycastTargets: THREE.Object3D[],
     portals: Portal[],
     maxDistance: number,
     camera: THREE.PerspectiveCamera,
@@ -1955,12 +1998,18 @@ export class GrappleSystem {
       return null;
     }
     
-    const ray = new THREE.Raycaster(origin, direction.normalize(), 0.1, maxDistance);
+    const ray = this.raycaster;
+    this.scratchRayDirection.copy(direction).normalize();
+    ray.set(origin, this.scratchRayDirection);
+    ray.near = 0.1;
+    ray.far = maxDistance;
     // Set camera for LineSegments2 raycasting (required when worldUnits is false)
     ray.camera = camera;
     
-    // Get all intersections with scene objects
-    const intersections = ray.intersectObjects(this.scene.children, true);
+    // Intersect only prefiltered grapple candidates (no recursive scene traversal).
+    this.raycastIntersections.length = 0;
+    ray.intersectObjects(raycastTargets, false, this.raycastIntersections);
+    const intersections = this.raycastIntersections;
     
     // Find portals in path
     let closestPortal: { portal: Portal; distance: number; point: THREE.Vector3 } | null = null;
@@ -1987,6 +2036,10 @@ export class GrappleSystem {
       if (hit.object.userData.isPortal) continue;
       if (hit.object.userData.isGrappleVisual) continue;
       if (hit.object instanceof THREE.Points) continue;
+      // Ignore line helpers/accents - grapple should attach to solid geometry.
+      if (hit.object instanceof THREE.Line) continue;
+      if ((hit.object as { isLineSegments2?: boolean }).isLineSegments2) continue;
+      if (hit.object.type === 'Line2' || hit.object.type === 'LineSegments2') continue;
       
       closestHit = hit;
       break;
@@ -2012,6 +2065,7 @@ export class GrappleSystem {
       const continuedResult = this.portalAwareRaycast(
         exitPoint,
         exitDirection,
+        raycastTargets,
         portals,
         remainingDistance,
         camera,
@@ -2123,21 +2177,21 @@ export class GrappleSystem {
   dispose(): void {
     if (this.cableMeshMain) {
       this.scene.remove(this.cableMeshMain);
-      this.cableMeshMain.geometry.dispose();
     }
     if (this.cableMeshPortal) {
       this.scene.remove(this.cableMeshPortal);
-      this.cableMeshPortal.geometry.dispose();
       (this.cableMeshPortal.material as THREE.Material).dispose();
     }
     if (this.cableGlowMain) {
       this.scene.remove(this.cableGlowMain);
-      this.cableGlowMain.geometry.dispose();
     }
     if (this.cableGlowPortal) {
       this.scene.remove(this.cableGlowPortal);
-      this.cableGlowPortal.geometry.dispose();
       (this.cableGlowPortal.material as THREE.Material).dispose();
+    }
+    if (this.cableSegmentGeometry) {
+      this.cableSegmentGeometry.dispose();
+      this.cableSegmentGeometry = null;
     }
     if (this.energyParticles) {
       this.scene.remove(this.energyParticles);
