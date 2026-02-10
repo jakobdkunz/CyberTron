@@ -449,6 +449,7 @@ export class Game {
     
     // Apply max portal resolution (unless manually overridden)
     if (!this.portalResManualOverride) {
+      this.portalRenderer.clearManualResolution();
       // Find the index matching the preset's max portal res
       const presetResIndex = this.PORTAL_RES_OPTIONS.indexOf(preset.maxPortalRes);
       if (presetResIndex !== -1) {
@@ -686,7 +687,7 @@ export class Game {
       if (this.input.wasKeyJustPressed('Digit5')) {
         this.portalResManualOverride = true;
         this.portalResIndex = (this.portalResIndex + 1) % this.PORTAL_RES_OPTIONS.length;
-        this.portalRenderer.setMaxResolution(this.PORTAL_RES_OPTIONS[this.portalResIndex]);
+        this.portalRenderer.setManualResolution(this.PORTAL_RES_OPTIONS[this.portalResIndex]);
       }
       // 6: Toggle HalfFloat render target
       if (this.input.wasKeyJustPressed('Digit6')) {

@@ -44,6 +44,8 @@ export class PortalRenderer {
   
   // Max resolution cap (for quality settings)
   private maxResolution = RES_HIGH;
+  // Explicit manual override from debug controls (bypasses adaptive selection).
+  private manualResolutionOverride: number | null = null;
   // Stabilized adaptive resolution state to avoid per-frame RT resize thrash
   private activeAdaptiveResolution: number | null = null;
   private pendingAdaptiveResolution: number | null = null;
@@ -264,6 +266,31 @@ export class PortalRenderer {
   setMaxResolution(maxRes: number): void {
     this.maxResolution = maxRes;
     // Force immediate re-lock at new cap on the next portal render.
+    this.resetAdaptiveResolutionState();
+  }
+
+  /**
+   * Set fixed portal render resolution (manual override).
+   * This bypasses adaptive portal-count scaling entirely.
+   */
+  setManualResolution(resolution: number): void {
+    this.manualResolutionOverride = resolution;
+    this.resetAdaptiveResolutionState();
+  }
+
+  /**
+   * Clear manual portal render resolution override.
+   * Adaptive portal-count scaling will be used again.
+   */
+  clearManualResolution(): void {
+    this.manualResolutionOverride = null;
+    this.resetAdaptiveResolutionState();
+  }
+
+  /**
+   * Reset adaptive resolution stabilization state.
+   */
+  private resetAdaptiveResolutionState(): void {
     this.activeAdaptiveResolution = null;
     this.pendingAdaptiveResolution = null;
     this.pendingAdaptiveFrames = 0;
@@ -321,7 +348,8 @@ export class PortalRenderer {
    * Check if native resolution mode is active (-1 = native)
    */
   isNativeResolution(): boolean {
-    return this.maxResolution === -1;
+    const activeResolution = this.manualResolutionOverride ?? this.maxResolution;
+    return activeResolution === -1;
   }
 
   /**
@@ -330,6 +358,9 @@ export class PortalRenderer {
    * Returns -1 for native resolution mode
    */
   private getAdaptiveResolution(visibleCount: number): number {
+    // Manual override always wins over adaptive logic.
+    if (this.manualResolutionOverride !== null) return this.manualResolutionOverride;
+
     // Native mode: use screen dimensions directly
     if (this.maxResolution === -1) return -1;
     
@@ -348,6 +379,14 @@ export class PortalRenderer {
    */
   private getStableAdaptiveResolution(visibleCount: number): number {
     const target = this.getAdaptiveResolution(visibleCount);
+
+    // Manual resolution should apply immediately with no stabilization delay.
+    if (this.manualResolutionOverride !== null) {
+      this.activeAdaptiveResolution = target;
+      this.pendingAdaptiveResolution = null;
+      this.pendingAdaptiveFrames = 0;
+      return target;
+    }
 
     // No portal renders this frame: keep current state to avoid unnecessary churn.
     if (visibleCount <= 0) {
