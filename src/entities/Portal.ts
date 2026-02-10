@@ -71,6 +71,8 @@ export class Portal {
   /** Current render target dimensions */
   private currentWidth: number = PORTAL_RES;
   private currentHeight: number = PORTAL_RES;
+  /** Portal render target format (F16 by default, can be switched for perf testing) */
+  private renderTargetType: THREE.TextureDataType = THREE.HalfFloatType;
 
   // Physics
   private borderBody: RAPIER.RigidBody | null = null;
@@ -91,6 +93,12 @@ export class Portal {
     isRingParticle: Uint8Array;
     spinSpeeds: Float32Array;
   } | null = null;
+  // Spark pool bookkeeping (no dead-slot scans, active-only updates)
+  private sparkActiveIndices: Int32Array | null = null;
+  private sparkActiveSlotByIndex: Int32Array | null = null;
+  private sparkFreeIndices: Int32Array | null = null;
+  private sparkActiveCount = 0;
+  private sparkFreeCount = 0;
   private sparkSpawnAccum = 0;
   private currentScale = 1;
   private targetScale = 1;
@@ -129,16 +137,8 @@ export class Portal {
     this.radius = options?.radius ?? DEFAULT_PORTAL_RADIUS;
 
     // Create render target with 16-bit float precision to avoid banding.
-    // 4x MSAA for geometric anti-aliasing. Note: Three.js hardcodes LinearSRGBColorSpace
-    // for render targets, so MSAA resolve averages linear values (making edges slightly
-    // brighter than the sRGB-resolved main framebuffer). The portal shader compensates
-    // by applying FXAA in sRGB space, which re-blends those edges correctly.
-    this.renderTarget = new THREE.WebGLRenderTarget(PORTAL_RES, PORTAL_RES, {
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      type: THREE.HalfFloatType,
-      samples: 4,
-    });
+    // Keep portal RTs single-sample for performance; edge AA is handled by portal FXAA.
+    this.renderTarget = this.createRenderTarget(PORTAL_RES, PORTAL_RES);
 
     // Screen-space shader material with opacity support for fade-in
     // applyGamma: controls whether shader applies gamma correction
@@ -259,16 +259,29 @@ export class Portal {
       spinSpeeds: new Float32Array(SPARK_COUNT),
     };
 
-    // Initialize all particles as "dead" (age >= lifetime)
+    // Initialize spark pool bookkeeping.
+    this.sparkActiveIndices = new Int32Array(SPARK_COUNT);
+    this.sparkActiveSlotByIndex = new Int32Array(SPARK_COUNT);
+    this.sparkFreeIndices = new Int32Array(SPARK_COUNT);
+    this.sparkActiveCount = 0;
+    this.sparkFreeCount = SPARK_COUNT;
+
+    // Initialize all particles as "dead" and all indices as free.
     for (let i = 0; i < SPARK_COUNT; i++) {
       this.sparkData.ages[i] = 999;
       this.sparkData.lifetimes[i] = 1;
+      this.sparkActiveSlotByIndex[i] = -1;
+      this.sparkFreeIndices[i] = i;
     }
 
     // Create geometry
     const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(this.sparkData.positions, 3));
-    geometry.setAttribute('size', new THREE.BufferAttribute(this.sparkData.sizes, 1));
+    const positionAttr = new THREE.BufferAttribute(this.sparkData.positions, 3);
+    positionAttr.setUsage(THREE.DynamicDrawUsage);
+    geometry.setAttribute('position', positionAttr);
+    const sizeAttr = new THREE.BufferAttribute(this.sparkData.sizes, 1);
+    sizeAttr.setUsage(THREE.DynamicDrawUsage);
+    geometry.setAttribute('size', sizeAttr);
 
     // Create shader material for point sprites with intense glow
     const material = new THREE.ShaderMaterial({
@@ -338,6 +351,11 @@ export class Portal {
       this.sparkSystem = null;
     }
     this.sparkData = null;
+    this.sparkActiveIndices = null;
+    this.sparkActiveSlotByIndex = null;
+    this.sparkFreeIndices = null;
+    this.sparkActiveCount = 0;
+    this.sparkFreeCount = 0;
   }
   
   // Legacy method names for compatibility
@@ -447,8 +465,34 @@ export class Portal {
     this.sparkData.sizes[index] = SPARK_SIZE_START; // Full size always
   }
 
+  private activateSpark(index: number): void {
+    if (!this.sparkActiveIndices || !this.sparkActiveSlotByIndex) return;
+    const slot = this.sparkActiveCount;
+    this.sparkActiveIndices[slot] = index;
+    this.sparkActiveSlotByIndex[index] = slot;
+    this.sparkActiveCount++;
+  }
+
+  private deactivateSpark(index: number): void {
+    if (!this.sparkActiveIndices || !this.sparkActiveSlotByIndex || !this.sparkFreeIndices || !this.sparkData) return;
+    const slot = this.sparkActiveSlotByIndex[index];
+    if (slot < 0) return;
+
+    const lastSlot = this.sparkActiveCount - 1;
+    const lastIndex = this.sparkActiveIndices[lastSlot];
+    this.sparkActiveIndices[slot] = lastIndex;
+    this.sparkActiveSlotByIndex[lastIndex] = slot;
+    this.sparkActiveCount = lastSlot;
+    this.sparkActiveSlotByIndex[index] = -1;
+
+    this.sparkData.ages[index] = this.sparkData.lifetimes[index];
+    this.sparkData.sizes[index] = 0;
+    this.sparkFreeIndices[this.sparkFreeCount] = index;
+    this.sparkFreeCount++;
+  }
+
   private updateSparks(dt: number): void {
-    if (!this.sparkData || !this.sparkSystem) return;
+    if (!this.sparkData || !this.sparkSystem || !this.sparkActiveIndices || !this.sparkFreeIndices) return;
     
     // Update bounding sphere center to follow portal position (for frustum culling)
     const geometry = this.sparkSystem.geometry;
@@ -475,18 +519,14 @@ export class Portal {
       : 1;
     const effectiveSpawnRate = SPARK_SPAWN_RATE * scaleMultiplier;
 
-    // Spawn new particles
+    // Spawn new particles using free-list (O(1), no dead-slot scan).
     this.sparkSpawnAccum += effectiveSpawnRate * dt;
-    let deadIndex = 0;
-    
     while (this.sparkSpawnAccum >= 1) {
-      // Find a dead particle to respawn
-      for (let i = deadIndex; i < SPARK_COUNT; i++) {
-        if (ages[i] >= lifetimes[i]) {
-          this.spawnSpark(i);
-          deadIndex = i + 1;
-          break;
-        }
+      if (this.sparkFreeCount > 0) {
+        const idx = this.sparkFreeIndices[this.sparkFreeCount - 1];
+        this.sparkFreeCount--;
+        this.spawnSpark(idx);
+        this.activateSpark(idx);
       }
       this.sparkSpawnAccum -= 1;
     }
@@ -494,6 +534,10 @@ export class Portal {
     // Portal transform
     const portalPos = this.mesh.position;
     const portalQuat = this.mesh.quaternion;
+    const qx = portalQuat.x;
+    const qy = portalQuat.y;
+    const qz = portalQuat.z;
+    const qw = portalQuat.w;
     
     // Effective spark ring radius (has minimum so sparks visible from far away)
     const effectiveSparkRadius = Math.max(this.radius * this.currentScale, SPARK_RING_MIN);
@@ -501,64 +545,69 @@ export class Portal {
     // Track if portal is growing (to push particles outward)
     const minAllowedRadius = effectiveSparkRadius * 0.95;
 
-    // Update all particles (all are ring particles now)
-    for (let i = 0; i < SPARK_COUNT; i++) {
-      if (ages[i] < lifetimes[i]) {
-        ages[i] += dt;
-        const i3 = i * 3;
-        const lifeRatio = ages[i] / lifetimes[i];
+    // Update only live particles (all are ring particles).
+    let activeCursor = 0;
+    while (activeCursor < this.sparkActiveCount) {
+      const i: number = this.sparkActiveIndices[activeCursor];
+      ages[i] += dt;
 
-        // Ring particle - emanate outward while spinning
-        angles[i] += spinSpeeds[i] * dt;
-        
-        // Move outward from ring (velocities[i3] stores radial speed)
-        radii[i] += velocities[i3] * dt;
-        
-        // FIRST: Push particles outward if portal has expanded
-        // This keeps particles visible during growth animation
-        if (radii[i] < minAllowedRadius) {
-          // Spread particles out from ring edge with varying distances
-          radii[i] = minAllowedRadius + Math.random() * 0.4 * this.currentScale;
-          // Re-randomize angle so pushed particles distribute around the ring
-          angles[i] = Math.random() * Math.PI * 2;
-          // Re-randomize spin speed so they don't all move in lockstep
-          spinSpeeds[i] = -RING_SPIN_SPEED * (0.7 + Math.random() * 0.6);
-          // Randomize age so they don't all fade together (0-40% of lifetime)
-          ages[i] = Math.random() * 0.4 * lifetimes[i];
-          // Update velocity to match new scale
-          velocities[i * 3] = RING_SPEED_MIN + Math.random() * (RING_SPEED_MAX - RING_SPEED_MIN);
-        }
-        
-        // THEN: Kill particles that somehow ended up inside the portal center
-        // Use dynamic threshold based on current scale (60% of ring radius)
-        const killThreshold = effectiveSparkRadius * 0.6;
-        if (radii[i] < killThreshold) {
-          ages[i] = lifetimes[i]; // Mark as dead
-          sizes[i] = 0;
-          continue;
-        }
-        
-        // Calculate position in local space
-        const localX = Math.cos(angles[i]) * radii[i];
-        const localY = Math.sin(angles[i]) * radii[i];
-        const localZ = 0.03 + velocities[i3 + 2] * ages[i]; // Small offset to prevent z-fighting + Z drift
-        
-        // Transform to world space
-        const localPos = new THREE.Vector3(localX, localY, localZ);
-        localPos.applyQuaternion(portalQuat);
-        localPos.add(portalPos);
-        
-        positions[i3] = localPos.x;
-        positions[i3 + 1] = localPos.y;
-        positions[i3 + 2] = localPos.z;
-        
-        // Size: fade out as they move away (scale with portal)
-        const fadeOut = 1 - lifeRatio;
-        sizes[i] = SPARK_SIZE_START * fadeOut * fadeOut;
-      } else {
-        // Dead particle - hide it
-        sizes[i] = 0;
+      // Lifetime ended: deactivate and continue without advancing cursor.
+      if (ages[i] >= lifetimes[i]) {
+        this.deactivateSpark(i);
+        continue;
       }
+
+      const i3 = i * 3;
+      const lifeRatio = ages[i] / lifetimes[i];
+
+      // Ring particle - emanate outward while spinning
+      angles[i] += spinSpeeds[i] * dt;
+      // Move outward from ring (velocities[i3] stores radial speed)
+      radii[i] += velocities[i3] * dt;
+
+      // FIRST: Push particles outward if portal has expanded
+      // This keeps particles visible during growth animation
+      if (radii[i] < minAllowedRadius) {
+        // Spread particles out from ring edge with varying distances
+        radii[i] = minAllowedRadius + Math.random() * 0.4 * this.currentScale;
+        // Re-randomize angle so pushed particles distribute around the ring
+        angles[i] = Math.random() * Math.PI * 2;
+        // Re-randomize spin speed so they don't all move in lockstep
+        spinSpeeds[i] = -RING_SPIN_SPEED * (0.7 + Math.random() * 0.6);
+        // Randomize age so they don't all fade together (0-40% of lifetime)
+        ages[i] = Math.random() * 0.4 * lifetimes[i];
+        // Update velocity to match new scale
+        velocities[i * 3] = RING_SPEED_MIN + Math.random() * (RING_SPEED_MAX - RING_SPEED_MIN);
+      }
+
+      // THEN: Kill particles that somehow ended up inside the portal center
+      // Use dynamic threshold based on current scale (60% of ring radius)
+      const killThreshold = effectiveSparkRadius * 0.6;
+      if (radii[i] < killThreshold) {
+        this.deactivateSpark(i);
+        continue;
+      }
+
+      // Calculate position in local space
+      const localX = Math.cos(angles[i]) * radii[i];
+      const localY = Math.sin(angles[i]) * radii[i];
+      const localZ = 0.03 + velocities[i3 + 2] * ages[i]; // Small offset to prevent z-fighting + Z drift
+
+      // Transform to world space with inlined quaternion rotation.
+      // Avoids allocating a temporary Vector3 for every live particle.
+      const tx = 2 * (qy * localZ - qz * localY);
+      const ty = 2 * (qz * localX - qx * localZ);
+      const tz = 2 * (qx * localY - qy * localX);
+
+      positions[i3] = localX + qw * tx + (qy * tz - qz * ty) + portalPos.x;
+      positions[i3 + 1] = localY + qw * ty + (qz * tx - qx * tz) + portalPos.y;
+      positions[i3 + 2] = localZ + qw * tz + (qx * ty - qy * tx) + portalPos.z;
+
+      // Size: fade out as they move away (scale with portal)
+      const fadeOut = 1 - lifeRatio;
+      sizes[i] = SPARK_SIZE_START * fadeOut * fadeOut;
+
+      activeCursor++;
     }
 
     // Mark attributes for update
@@ -907,21 +956,7 @@ export class Portal {
     
     // Dispose old render target
     this.renderTarget.dispose();
-    
-    // Native mode (rectangular): use NearestFilter for pixel-perfect 1:1 texel mapping.
-    // Non-native (square): use LinearFilter for smooth upscaling from lower resolution.
-    const isNative = width !== h;
-    const filter = isNative ? THREE.NearestFilter : THREE.LinearFilter;
-    
-    // Create new render target (16-bit float to avoid banding)
-    // 4x MSAA for geometric AA; portal shader's sRGB-space FXAA compensates
-    // for the linear-resolve brightness difference vs main framebuffer
-    this.renderTarget = new THREE.WebGLRenderTarget(width, h, {
-      minFilter: filter,
-      magFilter: filter,
-      type: THREE.HalfFloatType,
-      samples: 4,
-    });
+    this.renderTarget = this.createRenderTarget(width, h);
     
     // Update material references
     this.material.uniforms.portalTexture.value = this.renderTarget.texture;
@@ -940,6 +975,27 @@ export class Portal {
    */
   setFXAA(enabled: boolean): void {
     this.material.uniforms.applyFXAA.value = enabled;
+  }
+
+  /**
+   * Set portal render target format (F16 or U8) for quality/perf tradeoff testing.
+   * Recreates the current RT dimensions only when the format changes.
+   */
+  setRenderTargetType(type: THREE.TextureDataType): void {
+    if (this.renderTargetType === type) return;
+    this.renderTargetType = type;
+
+    this.renderTarget.dispose();
+    this.renderTarget = this.createRenderTarget(this.currentWidth, this.currentHeight);
+    this.material.uniforms.portalTexture.value = this.renderTarget.texture;
+    this.material.uniforms.portalResolution.value.set(this.currentWidth, this.currentHeight);
+  }
+
+  /**
+   * Get current portal render target format.
+   */
+  getRenderTargetType(): THREE.TextureDataType {
+    return this.renderTargetType;
   }
 
   /**
@@ -974,6 +1030,24 @@ export class Portal {
    */
   areParticlesVisible(): boolean {
     return this.particlesVisible;
+  }
+
+  /**
+   * Create a portal render target with the currently selected format.
+   */
+  private createRenderTarget(width: number, height: number): THREE.WebGLRenderTarget {
+    // Native mode (rectangular): use NearestFilter for pixel-perfect 1:1 texel mapping.
+    // Non-native (square): use LinearFilter for smooth upscaling from lower resolution.
+    const isNative = width !== height;
+    const filter = isNative ? THREE.NearestFilter : THREE.LinearFilter;
+
+    // Keep single-sample for performance; portal shader FXAA handles edge smoothing.
+    return new THREE.WebGLRenderTarget(width, height, {
+      minFilter: filter,
+      magFilter: filter,
+      type: this.renderTargetType,
+      samples: 0,
+    });
   }
 
   /**

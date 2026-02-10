@@ -13,6 +13,7 @@ import { Signpost } from '../entities/Signpost';
  * LevelManager - Manages loading/unloading of level chunks
  */
 export class LevelManager {
+  private static readonly SCALE_EPSILON = 1e-6;
   private scene: THREE.Scene;
   private world: RAPIER.World;
   private levels: Map<number, LevelChunk> = new Map();
@@ -25,6 +26,8 @@ export class LevelManager {
   
   // Current render resolution for LineMaterial (updated on resize)
   private currentResolution = { width: window.innerWidth, height: window.innerHeight };
+  // Last applied line min-pixel-width scale
+  private currentMinPixelWidthScale = 1.0;
 
   constructor(scene: THREE.Scene, world: RAPIER.World) {
     this.scene = scene;
@@ -192,6 +195,7 @@ export class LevelManager {
     // Apply current render resolution to the newly loaded level
     // This ensures LineMaterial uses correct resolution for line width calculation
     level.onResize(this.currentResolution.width, this.currentResolution.height);
+    level.setMinPixelWidthScale(this.currentMinPixelWidthScale);
     
     // Link portals after loading begins. New links from streamed steps are resolved in updateStreamingLoads.
     this.linkPortals();
@@ -225,6 +229,7 @@ export class LevelManager {
         this.streamingLevelLoads.delete(levelId);
         completedAny = true;
         level.onResize(this.currentResolution.width, this.currentResolution.height);
+        level.setMinPixelWidthScale(this.currentMinPixelWidthScale);
         this.linkPortals();
       }
     }
@@ -389,6 +394,10 @@ export class LevelManager {
    * This updates LineMaterial resolution for proper line width rendering
    */
   onResize(width: number, height: number): void {
+    if (this.currentResolution.width === width && this.currentResolution.height === height) {
+      return;
+    }
+
     // Store for newly loaded levels
     this.currentResolution.width = width;
     this.currentResolution.height = height;
@@ -405,6 +414,11 @@ export class LevelManager {
    * Used during portal rendering to scale line thickness appropriately
    */
   setMinPixelWidthScale(scale: number): void {
+    if (Math.abs(scale - this.currentMinPixelWidthScale) <= LevelManager.SCALE_EPSILON) {
+      return;
+    }
+    this.currentMinPixelWidthScale = scale;
+
     for (const level of this.levels.values()) {
       if (level.loaded && typeof level.setMinPixelWidthScale === 'function') {
         level.setMinPixelWidthScale(scale);

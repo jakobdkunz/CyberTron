@@ -66,6 +66,7 @@ export class Level2 extends LevelChunk {
    * Keep hidden practice blocks hidden during level culling/visibility toggles.
    */
   setObjectsVisible(visible: boolean): void {
+    if (!this.beginObjectsVisibilityUpdate(visible)) return;
     for (const obj of this.objects) {
       if (this.portalPracticeBlocks.includes(obj)) {
         obj.visible = visible && (this.grappleGunCollected || this.portalPracticeRevealActive);

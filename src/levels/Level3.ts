@@ -64,6 +64,7 @@ export class Level3 extends LevelChunk {
    * Override to respect debris visibility toggle during level culling
    */
   setObjectsVisible(visible: boolean): void {
+    if (!this.beginObjectsVisibilityUpdate(visible)) return;
     for (const obj of this.objects) {
       // If this is a debris object and debris is hidden, keep it hidden
       if (this.debrisObjects.includes(obj)) {

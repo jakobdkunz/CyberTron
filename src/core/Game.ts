@@ -121,7 +121,8 @@ export class Game {
     postProcessing: false,  // Full post-process pipeline (render-to-texture + dither) - OFF by default for performance
     particles: true,       // Portal particle systems
     portalRenders: true,   // Portal view rendering
-    halfFloat: true,       // HalfFloat render target (vs RGBA8)
+    halfFloat: true,       // Main render target HalfFloat (vs RGBA8)
+    portalHalfFloat: true, // Portal render targets HalfFloat (vs RGBA8)
     fxaa: true,            // FXAA anti-aliasing
     dither: true,          // Dithering pass
     debris: true,          // Level 3 floor debris (590+ objects!)
@@ -273,6 +274,8 @@ export class Game {
 
     // Sync portal gamma mode with initial post-processing state
     this.updatePortalGammaMode();
+    // Sync portal render target format (HalfFloat/U8) with debug toggle
+    this.updatePortalRenderTargetType();
 
     // Setup pause menu event listeners (after portalRenderer and levelManager are created)
     // This calls applyQuality which needs both to be initialized
@@ -690,6 +693,11 @@ export class Game {
         this.debugToggles.halfFloat = !this.debugToggles.halfFloat;
         this.recreateRenderTarget();
       }
+      // H: Toggle portal render target format (F16/U8)
+      if (this.input.wasKeyJustPressed('KeyH')) {
+        this.debugToggles.portalHalfFloat = !this.debugToggles.portalHalfFloat;
+        this.updatePortalRenderTargetType();
+      }
       // 7: Toggle FXAA (both dither pass and portal shader)
       if (this.input.wasKeyJustPressed('Digit7')) {
         this.debugToggles.fxaa = !this.debugToggles.fxaa;
@@ -1015,6 +1023,7 @@ export class Game {
     if (this.levelManager.processPendingLevelChanges()) {
       // Sync gamma mode for any new portals from loaded levels
       this.updatePortalGammaMode();
+      this.updatePortalRenderTargetType();
     }
 
     // Stream pending level build steps with a fixed frame budget.
@@ -1022,6 +1031,7 @@ export class Game {
     if (this.levelManager.updateStreamingLoads(this.LEVEL_STREAM_BUDGET_MS)) {
       // Re-sync gamma for portals that finished streaming this tick
       this.updatePortalGammaMode();
+      this.updatePortalRenderTargetType();
     }
 
     // Check if grappling for physics mode
@@ -1605,6 +1615,7 @@ export class Game {
       const portalResValue = this.PORTAL_RES_OPTIONS[this.portalResIndex];
       const portalRes = portalResValue === -1 ? 'Native' : String(portalResValue);
       const portalResOverride = this.portalResManualOverride ? ' <span style="color: #ff0">(manual)</span>' : '';
+      const portalRTFormat = this.debugToggles.portalHalfFloat ? 'F16' : 'U8';
       
       // Get LineMaterial count from level manager
       const lineMaterialCount = this.levelManager.getLineMaterialCount();
@@ -1632,7 +1643,7 @@ export class Game {
         Physics: ${this.perfStats.physics.toFixed(2)}ms | Particles: ${this.perfStats.particles.toFixed(2)}ms<br>
         Portal Render: ${this.perfStats.portalRender.toFixed(2)}ms | Main: ${this.perfStats.mainRender.toFixed(2)}ms | Post: ${this.perfStats.postProcess.toFixed(2)}ms<br>
         Draw Calls: ${info.render.calls} | Triangles: ${(info.render.triangles / 1000).toFixed(1)}k | Textures: ${info.memory.textures} | LineMats: ${lineMaterialCount}<br>
-        Portals: ${allPortals.length} total, ${visiblePortals} visible | Max Res: ${portalRes}${portalResOverride}<br>
+        Portals: ${allPortals.length} total, ${visiblePortals} visible | Max Res: ${portalRes}${portalResOverride} | Portal RT: ${portalRTFormat}<br>
         <br>
         <span style="color: #ff8800">== RENDER TARGET ==</span><br>
         Canvas: ${canvasW}×${canvasH} | DPR: ${dpr.toFixed(2)} (using ${currentDpr.toFixed(2)})<br>
@@ -1642,7 +1653,7 @@ export class Game {
         <span style="color: #ff8800">== DEBUG TOGGLES ==</span><br>
         1: Post-Process ${toggleStatus(this.debugToggles.postProcessing)} | 2: Particles ${toggleStatus(this.debugToggles.particles)}<br>
         4: Portal Renders ${toggleStatus(this.debugToggles.portalRenders)}<br>
-        5: Portal Res (${portalRes}) | 6: HalfFloat ${toggleStatus(this.debugToggles.halfFloat)}<br>
+        5: Portal Res (${portalRes}) | 6: MainRT F16 ${toggleStatus(this.debugToggles.halfFloat)} | H: PortalRT F16 ${toggleStatus(this.debugToggles.portalHalfFloat)}<br>
         7: FXAA ${toggleStatus(this.debugToggles.fxaa)} | 8: Dither ${toggleStatus(this.debugToggles.dither)}<br>
         9: L3 Debris ${toggleStatus(this.debugToggles.debris)} | 0: Portal ResUpd ${toggleStatus(this.debugToggles.portalResUpdate)}<br>
         T: L3 in Portal ${toggleStatus(this.debugToggles.level3InPortal)} | Y: L2 in Portal ${toggleStatus(this.debugToggles.level2InPortal)}<br>
@@ -1707,6 +1718,17 @@ export class Game {
     const applyGamma = !this.debugToggles.postProcessing && this.debugToggles.portalGamma;
     for (const portal of this.levelManager.getAllPortals()) {
       portal.setApplyGamma(applyGamma);
+    }
+  }
+
+  /**
+   * Sync portal render target format across all active portals.
+   * Useful for A/B testing portal quality/perf (F16 vs U8) across all portal resolutions.
+   */
+  private updatePortalRenderTargetType(): void {
+    const type = this.debugToggles.portalHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType;
+    for (const portal of this.levelManager.getAllPortals()) {
+      portal.setRenderTargetType(type);
     }
   }
 }

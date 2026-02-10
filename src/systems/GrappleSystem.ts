@@ -336,8 +336,12 @@ export class GrappleSystem {
     this.energyPositions = positions;
     
     const energyGeo = new THREE.BufferGeometry();
-    energyGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    energyGeo.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+    const energyPosAttr = new THREE.BufferAttribute(positions, 3);
+    energyPosAttr.setUsage(THREE.DynamicDrawUsage);
+    energyGeo.setAttribute('position', energyPosAttr);
+    const energySizeAttr = new THREE.BufferAttribute(sizes, 1);
+    energySizeAttr.setUsage(THREE.DynamicDrawUsage);
+    energyGeo.setAttribute('size', energySizeAttr);
     
     // Shader material for bright glowing sparks (similar to portal sparks)
     const sparkMat = new THREE.ShaderMaterial({
@@ -409,8 +413,12 @@ export class GrappleSystem {
     this.burstPositions = positions;
     
     const burstGeo = new THREE.BufferGeometry();
-    burstGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    burstGeo.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+    const burstPosAttr = new THREE.BufferAttribute(positions, 3);
+    burstPosAttr.setUsage(THREE.DynamicDrawUsage);
+    burstGeo.setAttribute('position', burstPosAttr);
+    const burstSizeAttr = new THREE.BufferAttribute(sizes, 1);
+    burstSizeAttr.setUsage(THREE.DynamicDrawUsage);
+    burstGeo.setAttribute('size', burstSizeAttr);
     
     // Shader material for burst sparks - slightly less icy (more blue), bigger
     const burstMat = new THREE.ShaderMaterial({

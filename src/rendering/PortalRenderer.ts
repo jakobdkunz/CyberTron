@@ -5,6 +5,17 @@ import { Portal } from '../entities/Portal';
 const RES_HIGH = 2048;    // 2 or fewer portals
 const RES_MEDIUM = 1024;  // 3-5 portals
 const RES_LOW = 256;      // 6+ portals
+const RES_DOWNGRADE_HOLD_FRAMES = 4;  // Drop quality quickly when load increases
+const RES_UPGRADE_HOLD_FRAMES = 20;   // Raise quality slowly to avoid oscillation
+const PORTAL_SCISSOR_SAMPLE_COUNT = 12;
+const PORTAL_SCISSOR_PAD_PX = 2; // Extra padding for FXAA neighborhood taps
+const PORTAL_RENDER_VISIBILITY_MARGIN = 0.35; // Small hysteresis to avoid edge pop-in
+const PORTAL_PARTICLE_VISIBILITY_MARGIN = 4;  // Includes outward spark extent
+const PORTAL_SIDE_CLIP_PLANE_COUNT = 12;
+const PORTAL_SIDE_CLIP_BIAS = 0.01; // Slightly expand aperture to avoid edge over-clipping
+// Side planes form a polygonal approximation; inflate radius so it circumscribes
+// the true circle instead of inscribing it (prevents visible flat-edge clipping).
+const PORTAL_SIDE_CLIP_RADIUS_SCALE = 1 / Math.cos(Math.PI / PORTAL_SIDE_CLIP_PLANE_COUNT);
 
 // Callback type for updating line material resolutions
 type ResolutionUpdateCallback = (width: number, height: number) => void;
@@ -20,6 +31,10 @@ export class PortalRenderer {
   private mainCamera: THREE.PerspectiveCamera;
   private frustum = new THREE.Frustum();
   private projScreenMatrix = new THREE.Matrix4();
+  private mainVisibilitySphere = new THREE.Sphere();
+  private portalViewFrustum = new THREE.Frustum();
+  private portalViewProjMatrix = new THREE.Matrix4();
+  private portalVisibilitySphere = new THREE.Sphere();
   
   // Callback to update LineMaterial resolutions for portal renders
   private onResolutionChange: ResolutionUpdateCallback | null = null;
@@ -29,10 +44,218 @@ export class PortalRenderer {
   
   // Max resolution cap (for quality settings)
   private maxResolution = RES_HIGH;
+  // Stabilized adaptive resolution state to avoid per-frame RT resize thrash
+  private activeAdaptiveResolution: number | null = null;
+  private pendingAdaptiveResolution: number | null = null;
+  private pendingAdaptiveFrames = 0;
+  // Scratch objects reused every portal render to avoid per-frame allocations.
+  private portalFlipQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+  private scratchSrcQuat = new THREE.Quaternion();
+  private scratchSrcQuatInv = new THREE.Quaternion();
+  private scratchRelQuat = new THREE.Quaternion();
+  private scratchDstQuat = new THREE.Quaternion();
+  private scratchExitRelQuat = new THREE.Quaternion();
+  private scratchExitQuat = new THREE.Quaternion();
+  private scratchRelPos = new THREE.Vector3();
+  private scratchExitPos = new THREE.Vector3();
+  private scratchSrcNormal = new THREE.Vector3();
+  private scratchSrcScale = new THREE.Vector3(1, 1, 1);
+  private scratchCamToSrcPortal = new THREE.Vector3();
+  private scratchClipPortalNormal = new THREE.Vector3();
+  private scratchClipPlane = new THREE.Plane();
+  private scratchClipPlaneView = new THREE.Plane();
+  private scratchClipVec = new THREE.Vector4();
+  private scratchProjectionElements = new Float32Array(16);
+  private scratchPortalClip = new THREE.Vector4();
+  private scratchPrevScissor = new THREE.Vector4();
+  private scratchPrevViewport = new THREE.Vector4();
+  private scratchPortalScissor = new THREE.Vector4();
+  private readonly portalScissorViewSamples = Array.from(
+    { length: PORTAL_SCISSOR_SAMPLE_COUNT },
+    () => new THREE.Vector3()
+  );
+  private readonly portalScissorClippedSamples = Array.from(
+    { length: PORTAL_SCISSOR_SAMPLE_COUNT * 2 },
+    () => new THREE.Vector3()
+  );
+  private scratchPortalClipCenter = new THREE.Vector3();
+  private scratchPortalClipFallbackNormal = new THREE.Vector3(0, 0, 1);
+  private scratchPortalClipFallbackPoint = new THREE.Vector3();
+  private readonly portalSideClipPoints = Array.from(
+    { length: PORTAL_SIDE_CLIP_PLANE_COUNT },
+    () => new THREE.Vector3()
+  );
+  private readonly portalSideClipPlanes = Array.from(
+    { length: PORTAL_SIDE_CLIP_PLANE_COUNT },
+    () => new THREE.Plane()
+  );
+  private readonly portalCombinedClipPlanes: THREE.Plane[] = [];
+  private readonly portalScissorSamples = this.createPortalScissorSamples();
 
   constructor(renderer: THREE.WebGLRenderer, mainCamera: THREE.PerspectiveCamera) {
     this.renderer = renderer;
     this.mainCamera = mainCamera;
+  }
+
+  private createPortalScissorSamples(): THREE.Vector2[] {
+    const samples: THREE.Vector2[] = [];
+    for (let i = 0; i < PORTAL_SCISSOR_SAMPLE_COUNT; i++) {
+      const t = (i / PORTAL_SCISSOR_SAMPLE_COUNT) * Math.PI * 2;
+      samples.push(new THREE.Vector2(Math.cos(t), Math.sin(t)));
+    }
+    return samples;
+  }
+
+  /**
+   * Compute the source portal's screen bounds and convert them to render-target pixels.
+   * Returns false when the portal footprint cannot be derived reliably.
+   */
+  private computePortalScissorRect(portal: Portal): boolean {
+    const screenW = Math.max(1, this.screenResolution.width);
+    const screenH = Math.max(1, this.screenResolution.height);
+    const rtW = Math.max(1, portal.renderTarget.width);
+    const rtH = Math.max(1, portal.renderTarget.height);
+    const nearZ = -Math.max(0.0001, this.mainCamera.near);
+
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    let clippedCount = 0;
+
+    for (let i = 0; i < this.portalScissorSamples.length; i++) {
+      const sample = this.portalScissorSamples[i];
+      this.portalScissorViewSamples[i].set(
+        sample.x * portal.radius,
+        sample.y * portal.radius,
+        0
+      )
+        .applyMatrix4(portal.mesh.matrixWorld)
+        .applyMatrix4(this.mainCamera.matrixWorldInverse);
+    }
+
+    for (let i = 0; i < this.portalScissorViewSamples.length; i++) {
+      const a = this.portalScissorViewSamples[i];
+      const b = this.portalScissorViewSamples[(i + 1) % this.portalScissorViewSamples.length];
+      const aInside = a.z <= nearZ;
+      const bInside = b.z <= nearZ;
+
+      if (aInside) {
+        this.portalScissorClippedSamples[clippedCount++].copy(a);
+      }
+
+      if (aInside !== bInside) {
+        const dz = b.z - a.z;
+        if (Math.abs(dz) > 0.000001) {
+          const t = (nearZ - a.z) / dz;
+          this.portalScissorClippedSamples[clippedCount++].copy(a).lerp(b, t);
+        }
+      }
+    }
+
+    if (clippedCount <= 0) return false;
+
+    let hasValidPoint = false;
+    for (let i = 0; i < clippedCount; i++) {
+      const viewPoint = this.portalScissorClippedSamples[i];
+      this.scratchPortalClip.set(
+        viewPoint.x,
+        viewPoint.y,
+        viewPoint.z,
+        1
+      ).applyMatrix4(this.mainCamera.projectionMatrix);
+
+      if (this.scratchPortalClip.w <= 0.0001) continue;
+
+      const invW = 1 / this.scratchPortalClip.w;
+      const ndcX = this.scratchPortalClip.x * invW;
+      const ndcY = this.scratchPortalClip.y * invW;
+      minX = Math.min(minX, ndcX);
+      minY = Math.min(minY, ndcY);
+      maxX = Math.max(maxX, ndcX);
+      maxY = Math.max(maxY, ndcY);
+      hasValidPoint = true;
+    }
+
+    if (!hasValidPoint) return false;
+    if (maxX <= -1 || minX >= 1 || maxY <= -1 || minY >= 1) return false;
+
+    minX = Math.max(-1, Math.min(1, minX));
+    minY = Math.max(-1, Math.min(1, minY));
+    maxX = Math.max(-1, Math.min(1, maxX));
+    maxY = Math.max(-1, Math.min(1, maxY));
+
+    let screenX = (minX * 0.5 + 0.5) * screenW - PORTAL_SCISSOR_PAD_PX;
+    let screenY = (minY * 0.5 + 0.5) * screenH - PORTAL_SCISSOR_PAD_PX;
+    let screenMaxX = (maxX * 0.5 + 0.5) * screenW + PORTAL_SCISSOR_PAD_PX;
+    let screenMaxY = (maxY * 0.5 + 0.5) * screenH + PORTAL_SCISSOR_PAD_PX;
+
+    screenX = Math.max(0, Math.min(screenW, screenX));
+    screenY = Math.max(0, Math.min(screenH, screenY));
+    screenMaxX = Math.max(0, Math.min(screenW, screenMaxX));
+    screenMaxY = Math.max(0, Math.min(screenH, screenMaxY));
+
+    if (screenMaxX <= screenX || screenMaxY <= screenY) return false;
+
+    const scaleX = rtW / screenW;
+    const scaleY = rtH / screenH;
+    const scissorX = Math.floor(screenX * scaleX);
+    const scissorY = Math.floor(screenY * scaleY);
+    const scissorMaxX = Math.ceil(screenMaxX * scaleX);
+    const scissorMaxY = Math.ceil(screenMaxY * scaleY);
+    const scissorW = scissorMaxX - scissorX;
+    const scissorH = scissorMaxY - scissorY;
+
+    if (scissorW <= 0 || scissorH <= 0) return false;
+
+    this.scratchPortalScissor.set(scissorX, scissorY, scissorW, scissorH);
+    return true;
+  }
+
+  /**
+   * Build side clipping planes for the portal aperture cone.
+   * Planes are oriented so the destination portal center remains inside (distance >= 0).
+   */
+  private computePortalSideClipPlanes(
+    dest: Portal,
+    destQuat: THREE.Quaternion,
+    camPos: THREE.Vector3,
+    apertureRadius: number
+  ): THREE.Plane[] {
+    const center = dest.mesh.getWorldPosition(this.scratchPortalClipCenter);
+    const sampleCount = PORTAL_SIDE_CLIP_PLANE_COUNT;
+    const sideClipRadius = apertureRadius * PORTAL_SIDE_CLIP_RADIUS_SCALE;
+
+    for (let i = 0; i < sampleCount; i++) {
+      const t = (i / sampleCount) * Math.PI * 2;
+      this.portalSideClipPoints[i]
+        .set(Math.cos(t) * sideClipRadius, Math.sin(t) * sideClipRadius, 0)
+        .applyQuaternion(destQuat)
+        .add(center);
+    }
+
+    for (let i = 0; i < sampleCount; i++) {
+      const a = this.portalSideClipPoints[i];
+      const b = this.portalSideClipPoints[(i + 1) % sampleCount];
+      const plane = this.portalSideClipPlanes[i];
+      plane.setFromCoplanarPoints(camPos, a, b);
+
+      // Degenerate edge/camera configuration fallback: use destination portal normal.
+      if (!Number.isFinite(plane.constant) || plane.normal.lengthSq() < 0.000001) {
+        dest.mesh.getWorldDirection(this.scratchPortalClipFallbackNormal);
+        this.scratchPortalClipFallbackPoint.copy(a);
+        plane.setFromNormalAndCoplanarPoint(
+          this.scratchPortalClipFallbackNormal,
+          this.scratchPortalClipFallbackPoint
+        );
+      }
+
+      // Three clipping keeps distance >= 0. Ensure center is inside, then relax slightly.
+      if (plane.distanceToPoint(center) < 0) plane.negate();
+      plane.constant += PORTAL_SIDE_CLIP_BIAS;
+    }
+
+    return this.portalSideClipPlanes;
   }
 
   /**
@@ -40,6 +263,10 @@ export class PortalRenderer {
    */
   setMaxResolution(maxRes: number): void {
     this.maxResolution = maxRes;
+    // Force immediate re-lock at new cap on the next portal render.
+    this.activeAdaptiveResolution = null;
+    this.pendingAdaptiveResolution = null;
+    this.pendingAdaptiveFrames = 0;
   }
 
   /**
@@ -67,26 +294,27 @@ export class PortalRenderer {
   }
 
   /**
-   * Check if a portal is visible in the camera's frustum
+   * Prepare main-camera frustum once for batch visibility tests.
    */
-  private isPortalVisible(portal: Portal): boolean {
-    // Update frustum from camera
+  private prepareMainFrustum(): void {
     this.mainCamera.updateMatrixWorld();
     this.projScreenMatrix.multiplyMatrices(
       this.mainCamera.projectionMatrix,
       this.mainCamera.matrixWorldInverse
     );
     this.frustum.setFromProjectionMatrix(this.projScreenMatrix);
+  }
 
-    // Check if portal center is in frustum (with padding for portal radius + particle extent)
-    // Particles emanate outward from the ring for ~1.6s at ~1.5 units/sec = max ~2.4 units
-    // Use portal's actual radius + 4 units margin to match particle bounding sphere
-    const portalPos = portal.mesh.position;
-    const portalRadius = portal.radius + 4;
-    
-    // Create a sphere around the portal for frustum test
-    const sphere = new THREE.Sphere(portalPos, portalRadius);
-    return this.frustum.intersectsSphere(sphere);
+  /**
+   * Check if a portal is visible in the camera's frustum
+   */
+  private isPortalVisible(portal: Portal, margin: number): boolean {
+    // Sphere test around portal center. Margin lets callers choose between:
+    // - tight portal-texture culling (small margin)
+    // - conservative particle/system culling (large margin)
+    this.mainVisibilitySphere.center.copy(portal.mesh.position);
+    this.mainVisibilitySphere.radius = portal.radius + margin;
+    return this.frustum.intersectsSphere(this.mainVisibilitySphere);
   }
 
   /**
@@ -112,6 +340,52 @@ export class PortalRenderer {
     
     // Apply max resolution cap
     return Math.min(res, this.maxResolution);
+  }
+
+  /**
+   * Stabilize adaptive resolution changes to avoid frequent RT reallocations.
+   * Downgrades happen quickly for performance protection; upgrades require longer stability.
+   */
+  private getStableAdaptiveResolution(visibleCount: number): number {
+    const target = this.getAdaptiveResolution(visibleCount);
+
+    // No portal renders this frame: keep current state to avoid unnecessary churn.
+    if (visibleCount <= 0) {
+      return this.activeAdaptiveResolution ?? target;
+    }
+
+    if (this.activeAdaptiveResolution === null) {
+      this.activeAdaptiveResolution = target;
+      this.pendingAdaptiveResolution = null;
+      this.pendingAdaptiveFrames = 0;
+      return target;
+    }
+
+    if (target === this.activeAdaptiveResolution) {
+      this.pendingAdaptiveResolution = null;
+      this.pendingAdaptiveFrames = 0;
+      return this.activeAdaptiveResolution;
+    }
+
+    if (this.pendingAdaptiveResolution !== target) {
+      this.pendingAdaptiveResolution = target;
+      this.pendingAdaptiveFrames = 1;
+      return this.activeAdaptiveResolution;
+    }
+
+    this.pendingAdaptiveFrames++;
+    const currentRank = this.activeAdaptiveResolution === -1 ? Number.MAX_SAFE_INTEGER : this.activeAdaptiveResolution;
+    const targetRank = target === -1 ? Number.MAX_SAFE_INTEGER : target;
+    const isUpgrade = targetRank > currentRank;
+    const framesNeeded = isUpgrade ? RES_UPGRADE_HOLD_FRAMES : RES_DOWNGRADE_HOLD_FRAMES;
+
+    if (this.pendingAdaptiveFrames >= framesNeeded) {
+      this.activeAdaptiveResolution = target;
+      this.pendingAdaptiveResolution = null;
+      this.pendingAdaptiveFrames = 0;
+    }
+
+    return this.activeAdaptiveResolution;
   }
 
   /**
@@ -147,38 +421,32 @@ export class PortalRenderer {
     this.mainCamera.updateMatrixWorld(true);
 
     // Get source portal transform
-    const srcPos = portal.mesh.position.clone();
-    const srcQuat = new THREE.Quaternion();
-    portal.mesh.getWorldQuaternion(srcQuat);
-    const srcQuatInv = srcQuat.clone().invert();
+    const srcPos = portal.mesh.position;
+    portal.mesh.getWorldQuaternion(this.scratchSrcQuat);
+    this.scratchSrcQuatInv.copy(this.scratchSrcQuat).invert();
 
     // Get camera transform relative to source portal
-    const camPos = this.mainCamera.position.clone();
-    const camQuat = this.mainCamera.quaternion.clone();
-    const relPos = camPos.clone().sub(srcPos).applyQuaternion(srcQuatInv);
-    const relQuat = srcQuatInv.clone().multiply(camQuat);
+    this.scratchRelPos
+      .copy(this.mainCamera.position)
+      .sub(srcPos)
+      .applyQuaternion(this.scratchSrcQuatInv);
+    this.scratchRelQuat.copy(this.scratchSrcQuatInv).multiply(this.mainCamera.quaternion);
 
     // Get destination portal transform
-    const dstPos = dest.mesh.position.clone();
-    const dstQuat = new THREE.Quaternion();
-    dest.mesh.getWorldQuaternion(dstQuat);
+    const dstPos = dest.mesh.position;
+    dest.mesh.getWorldQuaternion(this.scratchDstQuat);
 
     // Mirror through portal (180° rotation)
-    relPos.x = -relPos.x;
-    relPos.z = -relPos.z;
-
-    const flipQuat = new THREE.Quaternion().setFromAxisAngle(
-      new THREE.Vector3(0, 1, 0),
-      Math.PI
-    );
-    const exitRelQuat = flipQuat.clone().multiply(relQuat);
+    this.scratchRelPos.x = -this.scratchRelPos.x;
+    this.scratchRelPos.z = -this.scratchRelPos.z;
+    this.scratchExitRelQuat.copy(this.portalFlipQuat).multiply(this.scratchRelQuat);
 
     // Compute exit camera position/rotation
-    const exitPos = relPos.clone().applyQuaternion(dstQuat).add(dstPos);
-    const exitQuat = dstQuat.clone().multiply(exitRelQuat);
+    this.scratchExitPos.copy(this.scratchRelPos).applyQuaternion(this.scratchDstQuat).add(dstPos);
+    this.scratchExitQuat.copy(this.scratchDstQuat).multiply(this.scratchExitRelQuat);
 
-    portalCam.position.copy(exitPos);
-    portalCam.quaternion.copy(exitQuat);
+    portalCam.position.copy(this.scratchExitPos);
+    portalCam.quaternion.copy(this.scratchExitQuat);
 
     // Match main camera properties
     portalCam.fov = this.mainCamera.fov;
@@ -189,16 +457,24 @@ export class PortalRenderer {
     portalCam.updateMatrixWorld(true);
 
     // Calculate distance from main camera to source portal plane
-    const srcNormal = new THREE.Vector3(0, 0, 1).applyQuaternion(srcQuat);
-    const camToSrcPortal = srcPos.clone().sub(this.mainCamera.position);
-    const distToSrcPortal = Math.abs(camToSrcPortal.dot(srcNormal));
+    this.scratchSrcNormal.set(0, 0, 1).applyQuaternion(this.scratchSrcQuat);
+    this.scratchCamToSrcPortal.copy(srcPos).sub(this.mainCamera.position);
+    const distToSrcPortal = Math.abs(this.scratchCamToSrcPortal.dot(this.scratchSrcNormal));
     
     // Use oblique clipping when far enough (good depth precision at distance)
     // When close, skip oblique clipping to avoid depth precision issues (wireframe artifacts)
     // Objects behind the portal may show through when close, but this is the trade-off
     if (distToSrcPortal > 3) {
-      this.applyObliqueClipping(portalCam, dstPos, dstQuat);
+      this.applyObliqueClipping(portalCam, dstPos, this.scratchDstQuat);
     }
+
+    // Build frustum from portal camera so we only draw portal particles that
+    // are actually visible in this portal render.
+    this.portalViewProjMatrix.multiplyMatrices(
+      portalCam.projectionMatrix,
+      portalCam.matrixWorldInverse
+    );
+    this.portalViewFrustum.setFromProjectionMatrix(this.portalViewProjMatrix);
 
     const allPortalsList: Portal[] = allPortals || [portal, dest];
     
@@ -209,7 +485,7 @@ export class PortalRenderer {
         p.mesh.visible = false;
         p.border.visible = false;
         const sparks = p.getSparkSystem();
-        if (sparks) sparks.visible = p.areParticlesVisible();
+        if (sparks) sparks.visible = this.shouldRenderPortalParticlesInView(p, depth);
       } else if (p === dest) {
         // Destination portal: completely hidden (camera is at this position)
         p.mesh.visible = false;
@@ -224,7 +500,7 @@ export class PortalRenderer {
         p.mesh.visible = false;
         p.border.visible = false;
         const sparks = p.getSparkSystem();
-        if (sparks) sparks.visible = (depth === 0) && p.areParticlesVisible();
+        if (sparks) sparks.visible = this.shouldRenderPortalParticlesInView(p, depth);
       }
     }
 
@@ -232,10 +508,49 @@ export class PortalRenderer {
     // (e.g., back-face edges of tron blocks near the portal entrance)
     dest.hideExcludedObjects();
 
+    const target = portal.renderTarget;
+    const rtW = target.width;
+    const rtH = target.height;
+    this.scratchPrevScissor.copy(target.scissor);
+    this.scratchPrevViewport.copy(target.viewport);
+    const hadTargetScissorTest = target.scissorTest;
+
     // Render to portal's render target
-    this.renderer.setRenderTarget(portal.renderTarget);
+    target.viewport.set(0, 0, rtW, rtH);
+    if (this.computePortalScissorRect(portal)) {
+      target.scissor.set(
+        this.scratchPortalScissor.x,
+        this.scratchPortalScissor.y,
+        this.scratchPortalScissor.z,
+        this.scratchPortalScissor.w
+      );
+      target.scissorTest = true;
+    } else {
+      target.scissor.set(0, 0, rtW, rtH);
+      target.scissorTest = false;
+    }
+    const prevGlobalClipPlanes = this.renderer.clippingPlanes;
+    // Aperture is defined by the SOURCE portal size (including expansion scale),
+    // then mapped into destination space by the portal transform.
+    portal.mesh.getWorldScale(this.scratchSrcScale);
+    const sourceApertureRadius = portal.radius * this.scratchSrcScale.x;
+      const sideClipPlanes = this.computePortalSideClipPlanes(
+        dest,
+        this.scratchDstQuat,
+        portalCam.position,
+        sourceApertureRadius
+      );
+    this.portalCombinedClipPlanes.length = 0;
+    for (const p of prevGlobalClipPlanes) this.portalCombinedClipPlanes.push(p);
+    for (const p of sideClipPlanes) this.portalCombinedClipPlanes.push(p);
+    this.renderer.clippingPlanes = this.portalCombinedClipPlanes;
+    this.renderer.setRenderTarget(target);
     this.renderer.clear(true, true, true);
     this.renderer.render(scene, portalCam);
+    this.renderer.clippingPlanes = prevGlobalClipPlanes;
+    target.scissor.copy(this.scratchPrevScissor);
+    target.viewport.copy(this.scratchPrevViewport);
+    target.scissorTest = hadTargetScissorTest;
 
     // Restore visibility for all portals (border hidden by default - particles create the visual)
     for (const p of allPortalsList) {
@@ -253,6 +568,13 @@ export class PortalRenderer {
     portal.material.uniforms.portalTexture.value = portal.renderTarget.texture;
   }
 
+  private shouldRenderPortalParticlesInView(portal: Portal, depth: number): boolean {
+    if (depth !== 0 || !portal.areParticlesVisible()) return false;
+    this.portalVisibilitySphere.center.copy(portal.mesh.position);
+    this.portalVisibilitySphere.radius = portal.radius + 4;
+    return this.portalViewFrustum.intersectsSphere(this.portalVisibilitySphere);
+  }
+
   /**
    * Apply oblique near-plane clipping to prevent seeing behind the portal
    */
@@ -261,18 +583,19 @@ export class PortalRenderer {
     portalPos: THREE.Vector3,
     portalQuat: THREE.Quaternion
   ): void {
-    const portalNormal = new THREE.Vector3(0, 0, 1).applyQuaternion(portalQuat);
-    const clipPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(portalNormal, portalPos);
-    const clipPlaneView = clipPlane.clone().applyMatrix4(cam.matrixWorldInverse);
+    const portalNormal = this.scratchClipPortalNormal.set(0, 0, 1).applyQuaternion(portalQuat);
+    this.scratchClipPlane.setFromNormalAndCoplanarPoint(portalNormal, portalPos);
+    this.scratchClipPlaneView.copy(this.scratchClipPlane).applyMatrix4(cam.matrixWorldInverse);
 
-    const clipVec = new THREE.Vector4(
-      clipPlaneView.normal.x,
-      clipPlaneView.normal.y,
-      clipPlaneView.normal.z,
-      clipPlaneView.constant
+    const clipVec = this.scratchClipVec.set(
+      this.scratchClipPlaneView.normal.x,
+      this.scratchClipPlaneView.normal.y,
+      this.scratchClipPlaneView.normal.z,
+      this.scratchClipPlaneView.constant
     );
 
-    const proj = cam.projectionMatrix.elements.slice();
+    const proj = this.scratchProjectionElements;
+    proj.set(cam.projectionMatrix.elements);
     const qx = (Math.sign(clipVec.x) + proj[8]) / proj[0];
     const qy = (Math.sign(clipVec.y) + proj[9]) / proj[5];
     const qz = -1.0;
@@ -311,6 +634,7 @@ export class PortalRenderer {
   ): void {
     // Determine which portals are visible to main camera
     const visiblePortals: Portal[] = [];
+    this.prepareMainFrustum();
     
     for (const portal of portals) {
       // Skip if no destination or expansion not ready
@@ -322,13 +646,13 @@ export class PortalRenderer {
       if (portal.levelId !== currentLevelId) continue;
       
       // Frustum culling - skip portals not visible to camera
-      if (!this.isPortalVisible(portal)) continue;
+      if (!this.isPortalVisible(portal, PORTAL_RENDER_VISIBILITY_MARGIN)) continue;
       
       visiblePortals.push(portal);
     }
 
     // Determine adaptive resolution based on visible count
-    const resolution = this.getAdaptiveResolution(visiblePortals.length);
+    const resolution = this.getStableAdaptiveResolution(visiblePortals.length);
 
     // PASS 1: Render ALL portals at depth 1 (geometry + rings, no particles/textures)
     // This creates textures for nested portal views
@@ -404,10 +728,11 @@ export class PortalRenderer {
    */
   getVisiblePortalCount(portals: Portal[], currentLevelId: number): number {
     let count = 0;
+    this.prepareMainFrustum();
     for (const portal of portals) {
       if (!portal.destination || !portal.shouldRenderView()) continue;
       if (portal.levelId !== currentLevelId) continue;
-      if (!this.isPortalVisible(portal)) continue;
+      if (!this.isPortalVisible(portal, PORTAL_RENDER_VISIBILITY_MARGIN)) continue;
       count++;
     }
     return count;
@@ -424,9 +749,10 @@ export class PortalRenderer {
     // First pass: find which levels need particle updates
     // (current view + any level visible through a portal)
     const levelsNeedingUpdates = new Set<number>();
+    this.prepareMainFrustum();
     
     for (const portal of portals) {
-      if (this.isPortalVisible(portal)) {
+      if (this.isPortalVisible(portal, PORTAL_PARTICLE_VISIBILITY_MARGIN)) {
         // This portal is visible - its level needs updates
         levelsNeedingUpdates.add(portal.levelId);
         

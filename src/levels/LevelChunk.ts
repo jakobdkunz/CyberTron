@@ -20,6 +20,8 @@ export abstract class LevelChunk {
   protected isLoaded = false;
   protected isStreamingLoad = false;
   private buildSteps: Array<() => void> = [];
+  private objectsVisibilityState: boolean | null = null;
+  private portalsVisibilityState: boolean | null = null;
   
   // Death plane configuration - if set, player respawns when falling below threshold
   protected deathPlane: DeathPlaneConfig | null = null;
@@ -49,6 +51,8 @@ export abstract class LevelChunk {
     if (this.isLoaded) return;
 
     this.buildSteps = [];
+    this.objectsVisibilityState = null;
+    this.portalsVisibilityState = null;
     this.build(scene, world);
 
     if (!streaming || this.buildSteps.length === 0) {
@@ -135,6 +139,8 @@ export abstract class LevelChunk {
     this.isLoaded = false;
     this.isStreamingLoad = false;
     this.buildSteps = [];
+    this.objectsVisibilityState = null;
+    this.portalsVisibilityState = null;
   }
 
   /**
@@ -149,6 +155,7 @@ export abstract class LevelChunk {
    * This hides/shows geometry but not portals (portals handled separately)
    */
   setObjectsVisible(visible: boolean): void {
+    if (!this.beginObjectsVisibilityUpdate(visible)) return;
     for (const obj of this.objects) {
       obj.visible = visible;
     }
@@ -160,6 +167,7 @@ export abstract class LevelChunk {
    * (borders are only shown when viewing through other portals)
    */
   setPortalsVisible(visible: boolean): void {
+    if (!this.beginPortalsVisibilityUpdate(visible)) return;
     for (const portal of this.portals) {
       portal.mesh.visible = visible;
       // Don't touch border.visible - managed by PortalRenderer
@@ -198,6 +206,9 @@ export abstract class LevelChunk {
    * Helper to add a mesh and track it
    */
   protected addMesh(scene: THREE.Scene, mesh: THREE.Mesh): void {
+    if (this.objectsVisibilityState !== null) {
+      mesh.visible = this.objectsVisibilityState;
+    }
     scene.add(mesh);
     this.objects.push(mesh);
   }
@@ -223,6 +234,11 @@ export abstract class LevelChunk {
   ): Portal {
     const worldPosition = localPosition.clone().add(this.origin);
     const portal = new Portal(scene, worldPosition, rotation, color, this.levelId, options);
+    if (this.portalsVisibilityState !== null) {
+      portal.mesh.visible = this.portalsVisibilityState;
+      const sparkSystem = portal.getSparkSystem();
+      if (sparkSystem) sparkSystem.visible = this.portalsVisibilityState && portal.areParticlesVisible();
+    }
     portal.createCollider(world); // Create physics collision for border
     this.portals.push(portal);
     return portal;
@@ -285,6 +301,25 @@ export abstract class LevelChunk {
    */
   getLineMaterialCount(): number {
     return 0; // Default: no line materials
+  }
+
+  /**
+   * Returns true only when object visibility state changed.
+   * Subclasses overriding setObjectsVisible should use this guard first.
+   */
+  protected beginObjectsVisibilityUpdate(visible: boolean): boolean {
+    if (this.objectsVisibilityState === visible) return false;
+    this.objectsVisibilityState = visible;
+    return true;
+  }
+
+  /**
+   * Returns true only when portal visibility state changed.
+   */
+  protected beginPortalsVisibilityUpdate(visible: boolean): boolean {
+    if (this.portalsVisibilityState === visible) return false;
+    this.portalsVisibilityState = visible;
+    return true;
   }
 
   /**
