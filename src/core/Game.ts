@@ -771,6 +771,16 @@ export class Game {
     for (const phase of SIM_BREAKDOWN_META) {
       this.simBreakdownDisplay[phase.key] = this.simBreakdown[phase.key];
     }
+    // Keep "Sim" in Frame Composition and Sim Breakdown in lockstep.
+    // On some platforms (notably Windows), nested performance.now() samples can quantize differently.
+    const simBreakdownTotal = SIM_BREAKDOWN_META.reduce((sum, phase) => sum + this.simBreakdownDisplay[phase.key], 0);
+    this.frameAuditDisplay.phases.fixedSimulation = simBreakdownTotal;
+    let displayAccounted = 0;
+    for (const phase of FRAME_AUDIT_PHASE_ORDER) {
+      displayAccounted += this.frameAuditDisplay.phases[phase];
+    }
+    this.frameAuditDisplay.accountedMs = displayAccounted;
+    this.frameAuditDisplay.unaccountedMs = Math.max(0, this.frameAuditDisplay.callbackCpuMs - displayAccounted);
 
     const info = this.renderer.info;
     const allPortals = this.levelManager.getAllPortals();
@@ -1025,6 +1035,8 @@ export class Game {
     // Skip game updates when paused
     if (this.isPaused) {
       this.simulationAccumulator = 0;
+      this.resetSimBreakdown();
+      this.frameAudit.simSteps = 0;
       this.closeFramePhase('gameplay');
       this.finalizeFrameAudit();
       return;
@@ -1099,6 +1111,7 @@ export class Game {
     this.simulationAccumulator += frameDeltaSec;
     this.perfStats.physics = 0;
     this.perfStats.particles = 0;
+    const fixedSimPhaseStart = performance.now();
     this.resetSimBreakdown();
 
     let simSteps = 0;
@@ -1111,6 +1124,10 @@ export class Game {
       // Drop excess lag to prevent a spiral-of-death after large frame hitches.
       this.simulationAccumulator = Math.min(this.simulationAccumulator, this.FIXED_STEP);
     }
+    const fixedSimPhaseElapsedMs = performance.now() - fixedSimPhaseStart;
+    const fixedSimCategorizedMs = SIM_BREAKDOWN_META.reduce((sum, phase) => sum + this.simBreakdown[phase.key], 0);
+    const fixedSimUnattributedMs = Math.max(0, fixedSimPhaseElapsedMs - fixedSimCategorizedMs);
+    this.simBreakdown.other += fixedSimUnattributedMs;
     this.frameAudit.simSteps = simSteps;
     this.closeFramePhase('fixedSimulation');
 
