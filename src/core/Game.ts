@@ -22,7 +22,8 @@ type FrameAuditPhase =
   | 'mainRender'
   | 'postProcess'
   | 'restoreState'
-  | 'hud';
+  | 'perfHud'
+  | 'gameHud';
 
 type SimBreakdownPhase =
   | 'physics'
@@ -31,6 +32,11 @@ type SimBreakdownPhase =
   | 'portals'
   | 'interactions'
   | 'other';
+
+type GPUTimingPhase =
+  | 'portalRender'
+  | 'mainRender'
+  | 'postProcess';
 
 const FRAME_AUDIT_PHASE_ORDER: FrameAuditPhase[] = [
   'frameBookkeeping',
@@ -41,7 +47,8 @@ const FRAME_AUDIT_PHASE_ORDER: FrameAuditPhase[] = [
   'mainRender',
   'postProcess',
   'restoreState',
-  'hud',
+  'perfHud',
+  'gameHud',
 ];
 
 const FRAME_AUDIT_PHASE_META: Array<{
@@ -58,7 +65,8 @@ const FRAME_AUDIT_PHASE_META: Array<{
   { key: 'mainRender', label: 'Main Render', shortLabel: 'Main', color: '#5ee3ff' },
   { key: 'postProcess', label: 'Post Process', shortLabel: 'Post', color: '#ffde59' },
   { key: 'restoreState', label: 'Restore State', shortLabel: 'Restore', color: '#f4a3ff' },
-  { key: 'hud', label: 'HUD', shortLabel: 'HUD', color: '#b7ff5e' },
+  { key: 'perfHud', label: 'Perf HUD', shortLabel: 'PerfHUD', color: '#b7ff5e' },
+  { key: 'gameHud', label: 'Game HUD', shortLabel: 'GameHUD', color: '#79ffa8' },
 ];
 
 const SIM_BREAKDOWN_META: Array<{
@@ -73,6 +81,12 @@ const SIM_BREAKDOWN_META: Array<{
   { key: 'portals', label: 'Portals/Particles', shortLabel: 'Portal', color: '#ff7f50' },
   { key: 'interactions', label: 'Cross/Grip/Pickup', shortLabel: 'Interact', color: '#ffde59' },
   { key: 'other', label: 'Other', shortLabel: 'Other', color: '#9aa0a6' },
+];
+
+const GPU_TIMING_PHASE_ORDER: GPUTimingPhase[] = [
+  'portalRender',
+  'mainRender',
+  'postProcess',
 ];
 
 /**
@@ -160,6 +174,9 @@ export class Game {
     postProcess: 0,
     total: 0,
     gpuTime: -1, // -1 means not available
+    gpuPortalRender: -1,
+    gpuMainRender: -1,
+    gpuPostProcess: -1,
   };
   private simBreakdown: Record<SimBreakdownPhase, number> = {
     physics: 0,
@@ -185,6 +202,9 @@ export class Game {
     postProcess: 0,
     total: 0,
     gpuTime: -1,
+    gpuPortalRender: -1,
+    gpuMainRender: -1,
+    gpuPostProcess: -1,
     drawCalls: 0,
     triangles: 0,
     textures: 0,
@@ -203,7 +223,7 @@ export class Game {
   };
   private showPerfStats = false;
   private isStatsFrozen = false;
-  private frozenPerfHUDHTML: string | null = null;
+  private readonly hudLineBuffer: string[] = [];
   private readonly TARGET_FPS = 240;
   private readonly TARGET_FRAME_MS = 1000 / this.TARGET_FPS;
 
@@ -225,7 +245,8 @@ export class Game {
       mainRender: 0,
       postProcess: 0,
       restoreState: 0,
-      hud: 0,
+      perfHud: 0,
+      gameHud: 0,
     } as Record<FrameAuditPhase, number>,
   };
   private frameAuditDisplay = {
@@ -245,7 +266,8 @@ export class Game {
       mainRender: 0,
       postProcess: 0,
       restoreState: 0,
-      hud: 0,
+      perfHud: 0,
+      gameHud: 0,
     } as Record<FrameAuditPhase, number>,
   };
   private frameAuditCursor = 0;
@@ -254,8 +276,10 @@ export class Game {
 
   // GPU timing (EXT_disjoint_timer_query_webgl2)
   private gpuTimerExt: any = null;
-  private gpuQuery: WebGLQuery | null = null;
-  private gpuQueryPending = false;
+  private currentGPUFrameQueries: Partial<Record<GPUTimingPhase, WebGLQuery>> | null = null;
+  private pendingGPUFrameQueries: Array<Partial<Record<GPUTimingPhase, WebGLQuery>>> = [];
+  private activeGPUPhaseQuery: WebGLQuery | null = null;
+  private activeGPUPhase: GPUTimingPhase | null = null;
   private gpuTimingAvailable = false;
 
   // Debug toggles for isolating performance issues
@@ -371,6 +395,8 @@ export class Game {
 
     // Get HUD elements
     this.hud = document.getElementById('hud')!;
+    // Use a single text node for cheaper per-frame updates than rebuilding HTML.
+    this.hud.style.whiteSpace = 'pre';
     this.reticleIndicators = document.getElementById('reticle-indicators')!;
     this.slowdownBar = document.getElementById('slowdown-bar')!;
     this.slowdownBarFill = document.getElementById('slowdown-bar-fill')!;
@@ -651,64 +677,161 @@ export class Game {
     }
   }
 
-  /**
-   * Start a GPU timing query (call before render operations)
-   */
-  private startGPUTimer(): void {
-    if (!this.gpuTimingAvailable || this.gpuQueryPending) return;
-    
+  private deleteGPUFrameQueries(
+    gl: WebGL2RenderingContext,
+    frameQueries: Partial<Record<GPUTimingPhase, WebGLQuery>>,
+  ): void {
+    for (const phase of GPU_TIMING_PHASE_ORDER) {
+      const query = frameQueries[phase];
+      if (query) {
+        gl.deleteQuery(query);
+      }
+    }
+  }
+
+  private clearAllGPUTimerQueries(): void {
+    if (!this.gpuTimingAvailable) return;
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
-    
-    // Check for GPU disjoint (timer became invalid)
+
+    if (this.activeGPUPhaseQuery) {
+      gl.deleteQuery(this.activeGPUPhaseQuery);
+      this.activeGPUPhaseQuery = null;
+      this.activeGPUPhase = null;
+    }
+
+    if (this.currentGPUFrameQueries) {
+      this.deleteGPUFrameQueries(gl, this.currentGPUFrameQueries);
+      this.currentGPUFrameQueries = null;
+    }
+
+    for (const frameQueries of this.pendingGPUFrameQueries) {
+      this.deleteGPUFrameQueries(gl, frameQueries);
+    }
+    this.pendingGPUFrameQueries.length = 0;
+  }
+
+  /**
+   * Start collecting GPU phase timings for the current frame.
+   */
+  private beginGPUFrameTiming(): void {
+    if (!this.gpuTimingAvailable) return;
+
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
     const disjoint = gl.getParameter(this.gpuTimerExt.GPU_DISJOINT_EXT);
     if (disjoint) {
-      // Discard any pending query
-      this.gpuQueryPending = false;
+      this.clearAllGPUTimerQueries();
+      return;
     }
-    
-    // Create and start a new query
-    this.gpuQuery = gl.createQuery();
-    if (this.gpuQuery) {
-      gl.beginQuery(this.gpuTimerExt.TIME_ELAPSED_EXT, this.gpuQuery);
-    }
+
+    this.currentGPUFrameQueries = {};
   }
 
   /**
-   * End a GPU timing query (call after render operations)
+   * Start a GPU timing query for a specific render phase.
    */
-  private endGPUTimer(): void {
-    if (!this.gpuTimingAvailable || !this.gpuQuery) return;
-    
+  private startGPUTimerPhase(phase: GPUTimingPhase): void {
+    if (!this.gpuTimingAvailable || !this.currentGPUFrameQueries || this.activeGPUPhaseQuery) return;
+
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const query = gl.createQuery();
+    if (!query) return;
+
+    this.activeGPUPhase = phase;
+    this.activeGPUPhaseQuery = query;
+    gl.beginQuery(this.gpuTimerExt.TIME_ELAPSED_EXT, query);
+  }
+
+  /**
+   * End the active GPU timing phase query.
+   */
+  private endGPUTimerPhase(): void {
+    if (!this.gpuTimingAvailable || !this.currentGPUFrameQueries || !this.activeGPUPhaseQuery || !this.activeGPUPhase) return;
+
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     gl.endQuery(this.gpuTimerExt.TIME_ELAPSED_EXT);
-    this.gpuQueryPending = true;
+    this.currentGPUFrameQueries[this.activeGPUPhase] = this.activeGPUPhaseQuery;
+    this.activeGPUPhaseQuery = null;
+    this.activeGPUPhase = null;
   }
 
   /**
-   * Poll for GPU timing result (non-blocking)
+   * Finalize GPU query submission for this frame.
+   */
+  private finalizeGPUFrameTiming(): void {
+    if (!this.gpuTimingAvailable || !this.currentGPUFrameQueries) return;
+
+    if (this.activeGPUPhaseQuery) {
+      this.endGPUTimerPhase();
+    }
+
+    this.pendingGPUFrameQueries.push(this.currentGPUFrameQueries);
+    this.currentGPUFrameQueries = null;
+
+    // Keep the pending queue bounded so query objects can't grow without limit.
+    const maxPending = 12;
+    if (this.pendingGPUFrameQueries.length > maxPending) {
+      const gl = this.renderer.getContext() as WebGL2RenderingContext;
+      const dropped = this.pendingGPUFrameQueries.shift();
+      if (dropped) {
+        this.deleteGPUFrameQueries(gl, dropped);
+      }
+    }
+  }
+
+  /**
+   * Poll for GPU timing result (non-blocking).
+   * Resolves only complete phase bundles so all displayed values are from one sampled frame.
    */
   private pollGPUTimer(): void {
-    if (!this.gpuTimingAvailable || !this.gpuQueryPending || !this.gpuQuery) return;
-    
+    if (!this.gpuTimingAvailable || this.pendingGPUFrameQueries.length === 0) return;
+
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
-    
-    // Check if result is available
-    const available = gl.getQueryParameter(this.gpuQuery, gl.QUERY_RESULT_AVAILABLE);
-    
-    if (available) {
-      // Check for disjoint (GPU context was lost/reset)
-      const disjoint = gl.getParameter(this.gpuTimerExt.GPU_DISJOINT_EXT);
-      
-      if (!disjoint) {
-        // Get the result in nanoseconds, convert to milliseconds
-        const timeNs = gl.getQueryParameter(this.gpuQuery, gl.QUERY_RESULT);
-        this.perfStats.gpuTime = timeNs / 1_000_000;
+    const disjoint = gl.getParameter(this.gpuTimerExt.GPU_DISJOINT_EXT);
+    if (disjoint) {
+      this.clearAllGPUTimerQueries();
+      this.perfStats.gpuTime = -1;
+      this.perfStats.gpuPortalRender = -1;
+      this.perfStats.gpuMainRender = -1;
+      this.perfStats.gpuPostProcess = -1;
+      return;
+    }
+
+    while (this.pendingGPUFrameQueries.length > 0) {
+      const frameQueries = this.pendingGPUFrameQueries[0];
+      let allAvailable = true;
+
+      for (const phase of GPU_TIMING_PHASE_ORDER) {
+        const query = frameQueries[phase];
+        if (query && !gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) {
+          allAvailable = false;
+          break;
+        }
       }
-      
-      // Clean up
-      gl.deleteQuery(this.gpuQuery);
-      this.gpuQuery = null;
-      this.gpuQueryPending = false;
+
+      if (!allAvailable) break;
+
+      let portalMs = 0;
+      let mainMs = 0;
+      let postMs = 0;
+
+      for (const phase of GPU_TIMING_PHASE_ORDER) {
+        const query = frameQueries[phase];
+        if (!query) continue;
+
+        const timeNs = gl.getQueryParameter(query, gl.QUERY_RESULT) as number;
+        const timeMs = timeNs / 1_000_000;
+        if (phase === 'portalRender') portalMs = timeMs;
+        else if (phase === 'mainRender') mainMs = timeMs;
+        else if (phase === 'postProcess') postMs = timeMs;
+        gl.deleteQuery(query);
+      }
+
+      this.perfStats.gpuPortalRender = portalMs;
+      this.perfStats.gpuMainRender = mainMs;
+      this.perfStats.gpuPostProcess = postMs;
+      this.perfStats.gpuTime = portalMs + mainMs + postMs;
+
+      this.pendingGPUFrameQueries.shift();
     }
   }
 
@@ -791,6 +914,9 @@ export class Game {
     this.perfDisplay.postProcess = this.perfStats.postProcess;
     this.perfDisplay.total = this.perfStats.total;
     this.perfDisplay.gpuTime = this.perfStats.gpuTime;
+    this.perfDisplay.gpuPortalRender = this.perfStats.gpuPortalRender;
+    this.perfDisplay.gpuMainRender = this.perfStats.gpuMainRender;
+    this.perfDisplay.gpuPostProcess = this.perfStats.gpuPostProcess;
     this.perfDisplay.drawCalls = info.render.calls;
     this.perfDisplay.triangles = info.render.triangles;
     this.perfDisplay.textures = info.memory.textures;
@@ -833,7 +959,6 @@ export class Game {
 
   private setStatsFrozen(frozen: boolean): void {
     this.isStatsFrozen = frozen;
-    this.frozenPerfHUDHTML = frozen ? this.hud.innerHTML : null;
   }
 
   /**
@@ -1184,13 +1309,14 @@ export class Game {
       this.grappleSystem.update(this.player.position, this.camera, 0, timeScale);
     }
 
-    // Start GPU timing for all render operations
-    this.startGPUTimer();
+    // Start GPU timing for render phase breakdown.
+    this.beginGPUFrameTiming();
     this.closeFramePhase('renderSetup');
 
     // Render portal views with level culling
     // Each portal only renders its destination level for GPU efficiency
     t0 = performance.now();
+    this.startGPUTimerPhase('portalRender');
     if (this.debugToggles.portalRenders) {
       // Filter portals based on debug toggles - skip rendering certain destinations
       const filteredPortals = allPortals.filter(p => {
@@ -1231,11 +1357,13 @@ export class Game {
       this.portalRenderer.setResolutionUpdateCallback((w, h) => this.levelManager.onResize(w, h));
       this.portalRenderer.setMinPixelWidthScaleCallback((scale) => this.levelManager.setMinPixelWidthScale(scale));
     }
+    this.endGPUTimerPhase();
     this.perfStats.portalRender = performance.now() - t0;
     this.closeFramePhase('portalRender');
 
     // Render main view - show only current level
     t0 = performance.now();
+    this.startGPUTimerPhase('mainRender');
     this.levelManager.showOnlyLevel(this.player.currentLevelId);
     
     // Render scene to offscreen target (or directly to screen if post-processing disabled)
@@ -1245,11 +1373,13 @@ export class Game {
       this.renderer.setRenderTarget(null);
     }
     this.renderer.render(this.scene, this.camera);
+    this.endGPUTimerPhase();
     this.perfStats.mainRender = performance.now() - t0;
     this.closeFramePhase('mainRender');
     
     // Apply dithering post-process to final output (reduces color banding)
     t0 = performance.now();
+    this.startGPUTimerPhase('postProcess');
     if (this.debugToggles.postProcessing) {
       this.renderer.setRenderTarget(null);
       // Only render dither pass if enabled (allows isolating scene-to-texture cost)
@@ -1257,11 +1387,10 @@ export class Game {
         this.renderer.render(this.ditherScene, this.ditherCamera);
       }
     }
+    this.endGPUTimerPhase();
     this.perfStats.postProcess = performance.now() - t0;
     this.closeFramePhase('postProcess');
-
-    // End GPU timing
-    this.endGPUTimer();
+    this.finalizeGPUFrameTiming();
     
     // Restore all visibility after rendering (for physics raycasts, etc.)
     this.levelManager.showAllLevels();
@@ -1277,7 +1406,6 @@ export class Game {
 
     // Update HUD
     this.updateHUD();
-    this.closeFramePhase('hud');
     this.finalizeFrameAudit();
   };
 
@@ -1361,7 +1489,7 @@ export class Game {
     // Disable particle updates for off-screen portals (CPU optimization)
     // Bounding spheres are still updated for GPU frustum culling during portal renders
     if (this.debugToggles.particles) {
-      this.portalRenderer.updateParticleVisibility(allPortals);
+      this.portalRenderer.updateParticleVisibility(allPortals, this.player.currentLevelId);
     }
     
     for (const portal of allPortals) {
@@ -1862,184 +1990,133 @@ export class Game {
   private updateHUD(): void {
     // Debug overlay - hidden by default, toggle with P
     if (this.showPerfStats) {
-      if (this.isStatsFrozen && this.frozenPerfHUDHTML) {
-        this.hud.innerHTML = this.frozenPerfHUDHTML;
-      } else {
-      const pos = this.camera.position;
-      const vel = this.player.getVelocity();
-      const speed = vel.length().toFixed(2);
-      const loadedLevels = this.levelManager.getLoadedLevelIds().join(', ');
-      
-      // Helper to avoid -0.00 display
-      const fmt = (n: number, decimals: number) => {
-        const val = Math.abs(n) < 0.005 ? 0 : n;
-        return val.toFixed(decimals);
-      };
+      if (!this.isStatsFrozen) {
+        const pos = this.camera.position;
+        const vel = this.player.getVelocity();
+        const speed = vel.length().toFixed(2);
+        const loadedLevels = this.levelManager.getLoadedLevelIds().join(', ');
+        const lines = this.hudLineBuffer;
+        lines.length = 0;
 
-      const grappleStatus = !this.isGrappleUnlocked
-        ? 'LOCKED'
-        : this.grappleSystem.isActive() 
-        ? `GRAPPLING (${this.grappleSystem.getDistanceToTarget(this.player.position).toFixed(1)}m)`
-        : 'Ready';
+        // Helper to avoid -0.00 display
+        const fmt = (n: number, decimals: number) => {
+          const val = Math.abs(n) < 0.005 ? 0 : n;
+          return val.toFixed(decimals);
+        };
 
-      // Level 0 portal stress test info
-      let level0Section = '';
-      if (this.player.currentLevelId === 0) {
-        const level0 = this.levelManager.getLevel<Level0>(0);
-        if (level0) {
-          const pairCount = level0.getPortalPairCount();
-          const gridSize = level0.getGridSize();
-          const shrinkStatus = level0.isProximityShrinkingEnabled() ? 'ON' : 'OFF';
-          level0Section = `<br><span style="color: #ff8800">Portal Stress Test: ${pairCount} pairs (${gridSize}x${gridSize}) | - to remove | = to add | K: Shrink (${shrinkStatus})</span>`;
+        const grappleStatus = !this.isGrappleUnlocked
+          ? 'LOCKED'
+          : this.grappleSystem.isActive()
+            ? `GRAPPLING (${this.grappleSystem.getDistanceToTarget(this.player.position).toFixed(1)}m)`
+            : 'Ready';
+
+        let level0Line = '';
+        if (this.player.currentLevelId === 0) {
+          const level0 = this.levelManager.getLevel<Level0>(0);
+          if (level0) {
+            const pairCount = level0.getPortalPairCount();
+            const gridSize = level0.getGridSize();
+            const shrinkStatus = level0.isProximityShrinkingEnabled() ? 'ON' : 'OFF';
+            level0Line = `Portal Stress Test: ${pairCount} pairs (${gridSize}x${gridSize}) | - to remove | = to add | K: Shrink (${shrinkStatus})`;
+          }
         }
-      }
 
-      const resScale = this.RESOLUTION_OPTIONS[this.resolutionIndex].label;
-      const qualityLabel = this.currentQuality.charAt(0).toUpperCase() + this.currentQuality.slice(1);
-      const perf = this.perfDisplay;
-      
-      // GPU timing display
-      const gpuTimeStr = perf.gpuTime >= 0 
-        ? `${perf.gpuTime.toFixed(2)}ms`
-        : 'N/A';
-      
-      // Debug toggle states
-      const toggleStatus = (on: boolean) => on ? '<span style="color: #0f0">ON</span>' : '<span style="color: #f00">OFF</span>';
-      
-      // Calculate actual frame time from FPS for comparison
-      const actualFrameTime = this.fps > 0 ? (1000 / this.fps).toFixed(2) : '?';
-      
-      // Portal resolution display
-      const portalResValue = this.PORTAL_RES_OPTIONS[this.portalResIndex];
-      const portalRes = portalResValue === -1 ? 'Native' : String(portalResValue);
-      const portalResOverride = this.portalResManualOverride ? ' <span style="color: #ff0">(manual)</span>' : '';
-      const portalRTFormat = this.debugToggles.portalHalfFloat ? 'F16' : 'U8';
-      
-      // Render target info
-      const rt = this.renderTargetStats;
-      const canvasW = window.innerWidth;
-      const canvasH = window.innerHeight;
-      const dpr = window.devicePixelRatio;
-      const currentDpr = this.getCurrentPixelRatio();
-      
-      // Calculate ms per megapixel for non-linear scaling analysis
-      const msPerMpx = rt.megapixels > 0 ? (perf.gpuTime / rt.megapixels).toFixed(2) : '?';
-      const audit = this.frameAuditDisplay;
-      const statsFreezeHint = this.isStatsFrozen ? 'F: Resume Stats' : 'F: Pause Stats';
-      const frameBudgetMs = this.TARGET_FRAME_MS;
-      const cpuBudgetDelta = audit.callbackCpuMs - frameBudgetMs;
-      const cpuBudgetLabel = cpuBudgetDelta <= 0
-        ? `${Math.abs(cpuBudgetDelta).toFixed(2)}ms headroom`
-        : `${cpuBudgetDelta.toFixed(2)}ms over`;
-      const budgetPctRaw = frameBudgetMs > 0 ? (audit.callbackCpuMs / frameBudgetMs) * 100 : 0;
-      const budgetPct = Math.max(0, Math.min(100, budgetPctRaw));
-      const budgetColor = budgetPctRaw <= 85 ? '#26d07c' : budgetPctRaw <= 100 ? '#ffc857' : '#ff5d5d';
-      const phaseRows = FRAME_AUDIT_PHASE_META.map(meta => {
-        const ms = audit.phases[meta.key];
-        const pct = audit.callbackCpuMs > 0 ? (ms / audit.callbackCpuMs) * 100 : 0;
-        return { ...meta, ms, pct };
-      });
-      const phaseStackHtml = phaseRows
-        .filter(phase => phase.pct > 0.2)
-        .map(phase =>
-          `<div class="hud-audit-stack-seg" style="width:${phase.pct.toFixed(2)}%; background:${phase.color};" title="${phase.label}: ${phase.ms.toFixed(2)}ms (${phase.pct.toFixed(1)}%)"></div>`
-        )
-        .join('');
-      const unaccountedPct = audit.callbackCpuMs > 0 ? (audit.unaccountedMs / audit.callbackCpuMs) * 100 : 0;
-      const unaccountedStackHtml = unaccountedPct > 0.2
-        ? `<div class="hud-audit-stack-seg" style="width:${unaccountedPct.toFixed(2)}%; background:#9aa0a6;" title="Unaccounted: ${audit.unaccountedMs.toFixed(3)}ms (${unaccountedPct.toFixed(1)}%)"></div>`
-        : '';
-      const phaseLegendHtml = phaseRows
-        .map(phase =>
-          `<span class="hud-audit-chip"><span class="hud-audit-chip-left"><span class="hud-audit-dot" style="background:${phase.color};"></span><span class="hud-audit-chip-name">${phase.shortLabel}</span></span><span class="hud-audit-chip-metric">${phase.ms.toFixed(2)}ms (${phase.pct.toFixed(0)}%)</span></span>`
-        )
-        .join('');
-      const unaccountedLegendHtml = `<span class="hud-audit-chip"><span class="hud-audit-chip-left"><span class="hud-audit-dot" style="background:#9aa0a6;"></span><span class="hud-audit-chip-name">Unacct</span></span><span class="hud-audit-chip-metric">${audit.unaccountedMs.toFixed(3)}ms (${unaccountedPct.toFixed(0)}%)</span></span>`;
-      const simTotalMs = SIM_BREAKDOWN_META.reduce((sum, meta) => sum + this.simBreakdownDisplay[meta.key], 0);
-      const simRows = SIM_BREAKDOWN_META.map(meta => {
-        const ms = this.simBreakdownDisplay[meta.key];
-        const pct = simTotalMs > 0 ? (ms / simTotalMs) * 100 : 0;
-        return { ...meta, ms, pct };
-      });
-      const simStackHtml = simRows
-        .filter(phase => phase.pct > 0.2)
-        .map(phase =>
-          `<div class="hud-audit-stack-seg" style="width:${phase.pct.toFixed(2)}%; background:${phase.color};" title="${phase.label}: ${phase.ms.toFixed(2)}ms (${phase.pct.toFixed(1)}%)"></div>`
-        )
-        .join('');
-      const simLegendHtml = simRows
-        .map(phase =>
-          `<span class="hud-audit-chip"><span class="hud-audit-chip-left"><span class="hud-audit-dot" style="background:${phase.color};"></span><span class="hud-audit-chip-name">${phase.shortLabel}</span></span><span class="hud-audit-chip-metric">${phase.ms.toFixed(2)}ms (${phase.pct.toFixed(0)}%)</span></span>`
-        )
-        .join('');
-      
-      this.hud.innerHTML = `
-        <span style="color: #888">P to hide debug | ${statsFreezeHint} | L: AA | R: Res</span><br>
-        <br>
-        FPS: ${this.fps} | Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)}) | Quality: ${qualityLabel} | Res: ${resScale}<br>
-        Velocity: (${fmt(vel.x, 2)}, ${fmt(vel.y, 2)}, ${fmt(vel.z, 2)}) | Speed: ${speed}<br>
-        Current Level: ${this.player.currentLevelId} | Grapple: ${grappleStatus}<br>
-        Loaded Levels: [${loadedLevels}]${level0Section}<br>
-        <br>
-        <span style="color: #ff8800">== PERFORMANCE ==</span><br>
-        CPU Frame: ${audit.callbackCpuMs.toFixed(2)}ms | GPU: ${gpuTimeStr} | Actual: ${actualFrameTime}ms<br>
-        Physics: ${perf.physics.toFixed(2)}ms | Particles: ${perf.particles.toFixed(2)}ms<br>
-        Portal Render: ${perf.portalRender.toFixed(2)}ms | Main: ${perf.mainRender.toFixed(2)}ms | Post: ${perf.postProcess.toFixed(2)}ms<br>
-        <div class="hud-audit-card">
-          <div class="hud-audit-row">
-            <span>Frame Budget (240 FPS)</span>
-            <span style="color: ${cpuBudgetDelta <= 0 ? '#26d07c' : '#ff8a8a'}">${audit.callbackCpuMs.toFixed(2)}ms / ${frameBudgetMs.toFixed(2)}ms</span>
-          </div>
-          <div class="hud-audit-bar">
-            <div class="hud-audit-fill" style="width:${budgetPct.toFixed(1)}%; background:${budgetColor};"></div>
-          </div>
-          <div class="hud-audit-sub">
-            ${cpuBudgetLabel} | Accounted ${audit.accountedMs.toFixed(2)}ms | Unaccounted ${audit.unaccountedMs.toFixed(3)}ms
-          </div>
-          <div class="hud-audit-row" style="margin-top: 6px;">
-            <span>Frame Composition</span>
-            <span>Sim Steps ${audit.simSteps} | rAF ${audit.frameIntervalMs.toFixed(2)}ms</span>
-          </div>
-          <div class="hud-audit-bar">
-            <div class="hud-audit-stack">${phaseStackHtml}${unaccountedStackHtml}</div>
-          </div>
-          <div class="hud-audit-sub">Wait before callback: ${audit.preCallbackWaitMs.toFixed(2)}ms</div>
-          <div class="hud-audit-legend">${phaseLegendHtml}${unaccountedLegendHtml}</div>
-          <div class="hud-audit-row" style="margin-top: 6px;">
-            <span>Sim Breakdown</span>
-            <span>${simTotalMs.toFixed(2)}ms total</span>
-          </div>
-          <div class="hud-audit-bar">
-            <div class="hud-audit-stack">${simStackHtml}</div>
-          </div>
-          <div class="hud-audit-legend">${simLegendHtml}</div>
-        </div>
-        Draw Calls: ${perf.drawCalls} | Triangles: ${(perf.triangles / 1000).toFixed(1)}k | Textures: ${perf.textures} | LineMats: ${perf.lineMaterialCount}<br>
-        Portals: ${perf.portalTotal} total, ${perf.portalVisible} visible | Max Res: ${portalRes}${portalResOverride} | Portal RT: ${portalRTFormat}<br>
-        <br>
-        <span style="color: #ff8800">== RENDER TARGET ==</span><br>
-        Canvas: ${canvasW}×${canvasH} | DPR: ${dpr.toFixed(2)} (using ${currentDpr.toFixed(2)})<br>
-        RT Size: <span style="color: #ff0">${rt.width}×${rt.height}</span> = <span style="color: #ff0">${rt.megapixels.toFixed(2)}MP</span> | Format: ${this.debugToggles.halfFloat ? 'F16' : 'U8'} (${rt.memoryMB.toFixed(1)}MB)<br>
-        <span style="color: #0ff">ms/MP: ${msPerMpx}</span> (should be constant if scaling linearly)<br>
-        <br>
-        <span style="color: #ff8800">== DEBUG TOGGLES ==</span><br>
-        1: Post-Process ${toggleStatus(this.debugToggles.postProcessing)} | 2: Particles ${toggleStatus(this.debugToggles.particles)}<br>
-        4: Portal Renders ${toggleStatus(this.debugToggles.portalRenders)}<br>
-        5: Portal Res (${portalRes}) | 6: MainRT F16 ${toggleStatus(this.debugToggles.halfFloat)} | H: PortalRT F16 ${toggleStatus(this.debugToggles.portalHalfFloat)}<br>
-        7: FXAA ${toggleStatus(this.debugToggles.fxaa)} | 8: Dither ${toggleStatus(this.debugToggles.dither)}<br>
-        9: L3 Debris ${toggleStatus(this.debugToggles.debris)} | 0: Portal ResUpd ${toggleStatus(this.debugToggles.portalResUpdate)}<br>
-        T: L3 in Portal ${toggleStatus(this.debugToggles.level3InPortal)} | Y: L2 in Portal ${toggleStatus(this.debugToggles.level2InPortal)}<br>
-        U: DitherPass ${toggleStatus(this.debugToggles.ditherPass)} <span style="color: #888">(OFF = scene-to-texture only)</span><br>
-        I: RawPass ${toggleStatus(this.debugToggles.rawPassthrough)} | O: NearestFilter ${toggleStatus(this.debugToggles.nearestFilter)} <span style="color: #888">(1 vs 4 texel fetches)</span><br>
-        G: PortalGamma ${toggleStatus(this.debugToggles.portalGamma)} <span style="color: #888">(try OFF if portals look too bright)</span>
-      `;
-        if (this.isStatsFrozen) {
-          this.frozenPerfHUDHTML = this.hud.innerHTML;
+        const resScale = this.RESOLUTION_OPTIONS[this.resolutionIndex].label;
+        const qualityLabel = this.currentQuality.charAt(0).toUpperCase() + this.currentQuality.slice(1);
+        const perf = this.perfDisplay;
+        const gpuTimeStr = perf.gpuTime >= 0 ? `${perf.gpuTime.toFixed(2)}ms` : 'N/A';
+        const gpuPortalStr = perf.gpuPortalRender >= 0 ? `${perf.gpuPortalRender.toFixed(2)}ms` : 'N/A';
+        const gpuMainStr = perf.gpuMainRender >= 0 ? `${perf.gpuMainRender.toFixed(2)}ms` : 'N/A';
+        const gpuPostStr = perf.gpuPostProcess >= 0 ? `${perf.gpuPostProcess.toFixed(2)}ms` : 'N/A';
+        const actualFrameTime = this.fps > 0 ? (1000 / this.fps).toFixed(2) : '?';
+        const portalResValue = this.PORTAL_RES_OPTIONS[this.portalResIndex];
+        const portalRes = portalResValue === -1 ? 'Native' : String(portalResValue);
+        const portalResOverride = this.portalResManualOverride ? ' (manual)' : '';
+        const portalRTFormat = this.debugToggles.portalHalfFloat ? 'F16' : 'U8';
+        const rt = this.renderTargetStats;
+        const canvasW = window.innerWidth;
+        const canvasH = window.innerHeight;
+        const dpr = window.devicePixelRatio;
+        const currentDpr = this.getCurrentPixelRatio();
+        const msPerMpx = rt.megapixels > 0 && perf.gpuTime >= 0 ? (perf.gpuTime / rt.megapixels).toFixed(2) : 'N/A';
+        const audit = this.frameAuditDisplay;
+        const statsFreezeHint = this.isStatsFrozen ? 'F: Resume Stats' : 'F: Pause Stats';
+        const frameBudgetMs = this.TARGET_FRAME_MS;
+        const cpuBudgetDelta = audit.callbackCpuMs - frameBudgetMs;
+        const cpuBudgetLabel = cpuBudgetDelta <= 0
+          ? `${Math.abs(cpuBudgetDelta).toFixed(2)}ms headroom`
+          : `${cpuBudgetDelta.toFixed(2)}ms over`;
+        const budgetPctRaw = frameBudgetMs > 0 ? (audit.callbackCpuMs / frameBudgetMs) * 100 : 0;
+        const budgetPct = Math.max(0, Math.min(100, budgetPctRaw));
+        const unaccountedPct = audit.callbackCpuMs > 0 ? (audit.unaccountedMs / audit.callbackCpuMs) * 100 : 0;
+
+        let simTotalMs = 0;
+        for (const meta of SIM_BREAKDOWN_META) {
+          simTotalMs += this.simBreakdownDisplay[meta.key];
+        }
+
+        const toggleStatus = (on: boolean) => (on ? 'ON' : 'OFF');
+
+        lines.push(`P to hide debug | ${statsFreezeHint} | L: AA | R: Res`);
+        lines.push('');
+        lines.push(`FPS: ${this.fps} | Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)}) | Quality: ${qualityLabel} | Res: ${resScale}`);
+        lines.push(`Velocity: (${fmt(vel.x, 2)}, ${fmt(vel.y, 2)}, ${fmt(vel.z, 2)}) | Speed: ${speed}`);
+        lines.push(`Current Level: ${this.player.currentLevelId} | Grapple: ${grappleStatus}`);
+        lines.push(`Loaded Levels: [${loadedLevels}]`);
+        if (level0Line) {
+          lines.push(level0Line);
+        }
+        lines.push('');
+        lines.push('== PERFORMANCE ==');
+        lines.push(`CPU Frame: ${audit.callbackCpuMs.toFixed(2)}ms | GPU: ${gpuTimeStr} | Actual: ${actualFrameTime}ms`);
+        lines.push(`Physics: ${perf.physics.toFixed(2)}ms | Particles: ${perf.particles.toFixed(2)}ms`);
+        lines.push(`Portal Render: ${perf.portalRender.toFixed(2)}ms | Main: ${perf.mainRender.toFixed(2)}ms | Post: ${perf.postProcess.toFixed(2)}ms`);
+        lines.push(`GPU Render: Portal ${gpuPortalStr} | Main ${gpuMainStr} | Post ${gpuPostStr}`);
+        lines.push(`Frame Budget (240 FPS): ${audit.callbackCpuMs.toFixed(2)}ms / ${frameBudgetMs.toFixed(2)}ms (${budgetPct.toFixed(1)}%)`);
+        lines.push(`${cpuBudgetLabel} | Accounted ${audit.accountedMs.toFixed(2)}ms | Unaccounted ${audit.unaccountedMs.toFixed(3)}ms (${unaccountedPct.toFixed(1)}%)`);
+        lines.push(`Frame Composition: Sim Steps ${audit.simSteps} | rAF ${audit.frameIntervalMs.toFixed(2)}ms | Wait ${audit.preCallbackWaitMs.toFixed(2)}ms`);
+        for (const meta of FRAME_AUDIT_PHASE_META) {
+          const ms = audit.phases[meta.key];
+          const pct = audit.callbackCpuMs > 0 ? (ms / audit.callbackCpuMs) * 100 : 0;
+          lines.push(`  ${meta.shortLabel}: ${ms.toFixed(2)}ms (${pct.toFixed(0)}%)`);
+        }
+        lines.push(`  Unacct: ${audit.unaccountedMs.toFixed(3)}ms (${unaccountedPct.toFixed(0)}%)`);
+        lines.push(`Sim Breakdown: ${simTotalMs.toFixed(2)}ms total`);
+        for (const meta of SIM_BREAKDOWN_META) {
+          const ms = this.simBreakdownDisplay[meta.key];
+          const pct = simTotalMs > 0 ? (ms / simTotalMs) * 100 : 0;
+          lines.push(`  ${meta.shortLabel}: ${ms.toFixed(2)}ms (${pct.toFixed(0)}%)`);
+        }
+        lines.push(`Draw Calls: ${perf.drawCalls} | Triangles: ${(perf.triangles / 1000).toFixed(1)}k | Textures: ${perf.textures} | LineMats: ${perf.lineMaterialCount}`);
+        lines.push(`Portals: ${perf.portalTotal} total, ${perf.portalVisible} visible | Max Res: ${portalRes}${portalResOverride} | Portal RT: ${portalRTFormat}`);
+        lines.push('');
+        lines.push('== RENDER TARGET ==');
+        lines.push(`Canvas: ${canvasW}x${canvasH} | DPR: ${dpr.toFixed(2)} (using ${currentDpr.toFixed(2)})`);
+        lines.push(`RT Size: ${rt.width}x${rt.height} = ${rt.megapixels.toFixed(2)}MP | Format: ${this.debugToggles.halfFloat ? 'F16' : 'U8'} (${rt.memoryMB.toFixed(1)}MB)`);
+        lines.push(`ms/MP: ${msPerMpx} (should be constant if scaling linearly)`);
+        lines.push('');
+        lines.push('== DEBUG TOGGLES ==');
+        lines.push(`1: Post-Process ${toggleStatus(this.debugToggles.postProcessing)} | 2: Particles ${toggleStatus(this.debugToggles.particles)}`);
+        lines.push(`4: Portal Renders ${toggleStatus(this.debugToggles.portalRenders)}`);
+        lines.push(`5: Portal Res (${portalRes}) | 6: MainRT F16 ${toggleStatus(this.debugToggles.halfFloat)} | H: PortalRT F16 ${toggleStatus(this.debugToggles.portalHalfFloat)}`);
+        lines.push(`7: FXAA ${toggleStatus(this.debugToggles.fxaa)} | 8: Dither ${toggleStatus(this.debugToggles.dither)}`);
+        lines.push(`9: L3 Debris ${toggleStatus(this.debugToggles.debris)} | 0: Portal ResUpd ${toggleStatus(this.debugToggles.portalResUpdate)}`);
+        lines.push(`T: L3 in Portal ${toggleStatus(this.debugToggles.level3InPortal)} | Y: L2 in Portal ${toggleStatus(this.debugToggles.level2InPortal)}`);
+        lines.push(`U: DitherPass ${toggleStatus(this.debugToggles.ditherPass)} (OFF = scene-to-texture only)`);
+        lines.push(`I: RawPass ${toggleStatus(this.debugToggles.rawPassthrough)} | O: NearestFilter ${toggleStatus(this.debugToggles.nearestFilter)} (1 vs 4 texel fetches)`);
+        lines.push(`G: PortalGamma ${toggleStatus(this.debugToggles.portalGamma)} (try OFF if portals look too bright)`);
+
+        const hudText = lines.join('\n');
+        if (hudText !== this.hud.textContent) {
+          this.hud.textContent = hudText;
         }
       }
     } else {
-      this.hud.innerHTML = '';
+      if (this.hud.textContent !== '') {
+        this.hud.textContent = '';
+      }
     }
+    this.closeFramePhase('perfHud');
     
     // Update double jump indicator
     const shouldShowDoubleJumpIndicator = this.hasShownLevel1DoubleJumpTutorialText;
@@ -2073,6 +2150,7 @@ export class Game {
     } else {
       this.grappleIndicator.classList.remove('in-range');
     }
+    this.closeFramePhase('gameHud');
   }
 
   /**

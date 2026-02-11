@@ -428,91 +428,109 @@ export class Level1 extends LevelChunk {
       addPit(pit);
     }
 
-    // Tile grid lines (visible in bright area, fade to invisible in dark)
+    // Tile grid lines (visible in bright area, fade to invisible in dark).
+    // Batch into one instanced mesh so draw calls do not scale with hallway visibility.
     const tileSize = 2;
+    const lineThickness = 0.05;
+    const lineYOffset = 0.002;
+    const gridBaseColor = new THREE.Color(0x606058);
     const isInsideAnyPit = (z: number): boolean => pits.some((pit) => z >= pit.farEdge && z <= pit.nearEdge);
+    const gridInstances: Array<{
+      x: number;
+      y: number;
+      z: number;
+      sx: number;
+      sz: number;
+      r: number;
+      g: number;
+      b: number;
+    }> = [];
+
+    const gridOpacityAtZ = (z: number): number => {
+      const t = (z + length / 2) / length;
+      return Math.max(0.05, t * 0.4);
+    };
+
+    const pushGridInstance = (
+      x: number,
+      y: number,
+      z: number,
+      sx: number,
+      sz: number,
+      opacity: number
+    ) => {
+      gridInstances.push({
+        x,
+        y,
+        z,
+        sx,
+        sz,
+        r: gridBaseColor.r * opacity,
+        g: gridBaseColor.g * opacity,
+        b: gridBaseColor.b * opacity,
+      });
+    };
 
     // Z-direction lines (one per Z position, full width)
     for (let z = -length / 2; z <= length / 2; z += tileSize) {
       if (isInsideAnyPit(z)) continue;
-      const t = (z + length / 2) / length;
-      const opacity = Math.max(0.05, t * 0.4);
-
-      const lineMat = new THREE.MeshBasicMaterial({
-        color: 0x606058,
-        transparent: true,
-        opacity,
-      });
-
-      const lineGeo = new THREE.PlaneGeometry(width, 0.05);
-      const line = new THREE.Mesh(lineGeo, lineMat);
-      line.rotation.x = -Math.PI / 2;
-      line.position.set(this.origin.x, this.origin.y + 0.002, this.origin.z + z);
-      scene.add(line);
-      this.objects.push(line);
+      const opacity = gridOpacityAtZ(z);
+      pushGridInstance(this.origin.x, this.origin.y + lineYOffset, this.origin.z + z, width, lineThickness, opacity);
     }
 
+    // Z-direction lines on pit bottoms
     for (const pit of pits) {
       for (let z = pit.farEdge; z <= pit.nearEdge; z += tileSize) {
-        const t = (z + length / 2) / length;
-        const opacity = Math.max(0.05, t * 0.4);
-
-        const lineMat = new THREE.MeshBasicMaterial({
-          color: 0x606058,
-          transparent: true,
-          opacity,
-        });
-
-        const lineGeo = new THREE.PlaneGeometry(width, 0.05);
-        const line = new THREE.Mesh(lineGeo, lineMat);
-        line.rotation.x = -Math.PI / 2;
-        line.position.set(this.origin.x, this.origin.y - pit.depth + 0.002, this.origin.z + z);
-        scene.add(line);
-        this.objects.push(line);
+        const opacity = gridOpacityAtZ(z);
+        pushGridInstance(this.origin.x, this.origin.y - pit.depth + lineYOffset, this.origin.z + z, width, lineThickness, opacity);
       }
     }
 
-    const addXLineSegment = (x: number, zCenter: number, zLength: number) => {
-      if (zLength <= 0) return;
-      const t = (zCenter + length / 2) / length;
-      const opacity = Math.max(0.05, t * 0.4);
-
-      const lineMat = new THREE.MeshBasicMaterial({
-        color: 0x606058,
-        transparent: true,
-        opacity,
-      });
-      const lineGeo = new THREE.PlaneGeometry(0.05, zLength);
-      const line = new THREE.Mesh(lineGeo, lineMat);
-      line.rotation.x = -Math.PI / 2;
-      line.position.set(this.origin.x + x, this.origin.y + 0.002, this.origin.z + zCenter);
-      scene.add(line);
-      this.objects.push(line);
-    };
-
+    // X-direction lines on floor segments
     for (let x = -width / 2; x <= width / 2; x += tileSize) {
       for (const segment of floorSegments) {
-        addXLineSegment(x, segment.centerZ, segment.length);
+        if (segment.length <= 0) continue;
+        const opacity = gridOpacityAtZ(segment.centerZ);
+        pushGridInstance(this.origin.x + x, this.origin.y + lineYOffset, this.origin.z + segment.centerZ, lineThickness, segment.length, opacity);
       }
     }
 
+    // X-direction lines on pit bottoms
     for (const pit of pits) {
+      const opacity = gridOpacityAtZ(pit.centerZ);
       for (let x = -width / 2; x <= width / 2; x += tileSize) {
-        const t = (pit.centerZ + length / 2) / length;
-        const opacity = Math.max(0.05, t * 0.4);
-
-        const lineMat = new THREE.MeshBasicMaterial({
-          color: 0x606058,
-          transparent: true,
-          opacity,
-        });
-        const lineGeo = new THREE.PlaneGeometry(0.05, pit.length);
-        const line = new THREE.Mesh(lineGeo, lineMat);
-        line.rotation.x = -Math.PI / 2;
-        line.position.set(this.origin.x + x, this.origin.y - pit.depth + 0.002, this.origin.z + pit.centerZ);
-        scene.add(line);
-        this.objects.push(line);
+        pushGridInstance(this.origin.x + x, this.origin.y - pit.depth + lineYOffset, this.origin.z + pit.centerZ, lineThickness, pit.length, opacity);
       }
+    }
+
+    if (gridInstances.length > 0) {
+      const lineGeo = new THREE.PlaneGeometry(1, 1);
+      const lineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+      const instancedLines = new THREE.InstancedMesh(lineGeo, lineMat, gridInstances.length);
+      instancedLines.instanceMatrix.setUsage(THREE.StaticDrawUsage);
+
+      const rot = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
+      const pos = new THREE.Vector3();
+      const scale = new THREE.Vector3();
+      const matrix = new THREE.Matrix4();
+      const color = new THREE.Color();
+
+      for (let i = 0; i < gridInstances.length; i++) {
+        const inst = gridInstances[i];
+        pos.set(inst.x, inst.y, inst.z);
+        scale.set(inst.sx, inst.sz, 1);
+        matrix.compose(pos, rot, scale);
+        instancedLines.setMatrixAt(i, matrix);
+
+        color.setRGB(inst.r, inst.g, inst.b);
+        instancedLines.setColorAt(i, color);
+      }
+
+      instancedLines.instanceMatrix.needsUpdate = true;
+      if (instancedLines.instanceColor) {
+        instancedLines.instanceColor.needsUpdate = true;
+      }
+      this.addMesh(scene, instancedLines);
     }
 
     for (const segment of floorSegments) {

@@ -779,34 +779,41 @@ export class PortalRenderer {
 
   /**
    * Update particle visibility for all portals based on main camera frustum
-   * Enables particle updates for:
-   * - Portals visible to main camera
-   * - Portals in levels that visible portals lead to (so they animate when seen through portals)
-   * This saves CPU time by skipping particle simulation for truly invisible portals
+   * Enables particle updates only for portals that are actually relevant to the current view:
+   * - Source portals visible to the main camera in the current level
+   * - Portals in the destination level, but only when the source portal is renderable
+   *   (prevents waking destination-level effects for shrunk non-rendering sources)
+   *
+   * This avoids waking all portals in a destination level when only one source portal is visible.
    */
-  updateParticleVisibility(portals: Portal[]): void {
-    // First pass: find which levels need particle updates
-    // (current view + any level visible through a portal)
-    const levelsNeedingUpdates = new Set<number>();
+  updateParticleVisibility(portals: Portal[], currentLevelId: number): void {
+    const portalsNeedingUpdates = new Set<Portal>();
     this.prepareMainFrustum();
     
     for (const portal of portals) {
-      if (this.isPortalVisible(portal, PORTAL_PARTICLE_VISIBILITY_MARGIN)) {
-        // This portal is visible - its level needs updates
-        levelsNeedingUpdates.add(portal.levelId);
-        
-        // If this portal leads somewhere, that destination level also needs updates
-        // (we'll see those portals' particles through this portal)
-        if (portal.destination) {
-          levelsNeedingUpdates.add(portal.destination.levelId);
+      // Main camera can only directly see portals from the current shown level.
+      if (portal.levelId !== currentLevelId) continue;
+      if (!portal.areParticlesVisible()) continue;
+      if (!this.isPortalVisible(portal, PORTAL_PARTICLE_VISIBILITY_MARGIN)) continue;
+
+      portalsNeedingUpdates.add(portal);
+
+      // Through-portal particle animation only matters when the source portal actually renders a view.
+      // When shrunk/dormant, skip destination fan-out entirely.
+      if (portal.shouldRenderView() && portal.destination) {
+        const destLevelId = portal.destination.levelId;
+        for (const candidate of portals) {
+          if (candidate.levelId !== destLevelId) continue;
+          if (!candidate.areParticlesVisible()) continue;
+          if (!candidate.shouldRenderView()) continue;
+          portalsNeedingUpdates.add(candidate);
         }
       }
     }
     
-    // Second pass: enable/disable updates based on level membership
+    // Enable only relevant portals; freeze everything else.
     for (const portal of portals) {
-      const needsUpdate = levelsNeedingUpdates.has(portal.levelId);
-      portal.setParticleUpdatesEnabled(needsUpdate);
+      portal.setParticleUpdatesEnabled(portalsNeedingUpdates.has(portal));
     }
   }
 
