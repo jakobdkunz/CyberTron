@@ -14,7 +14,6 @@ const LEVEL0_COLORS = {
   ground: 0x070b14,
   portalFrame: 0x1a2238,
   entryPlatform: 0x0d1422,
-  instructionSign: 0x1a2030,
 };
 const PLATFORM_ROW_COLORS = [
   0x102236,
@@ -102,17 +101,6 @@ export class Level0 extends LevelChunk {
       new THREE.Vector3(10, 0.5, 10),
       LEVEL0_COLORS.entryPlatform
     );
-
-    // Instructions sign
-    const instructionGeo = new THREE.PlaneGeometry(12, 3);
-    const instructionMat = new THREE.MeshBasicMaterial({ 
-      color: LEVEL0_COLORS.instructionSign,
-      side: THREE.DoubleSide 
-    });
-    const instructionSign = new THREE.Mesh(instructionGeo, instructionMat);
-    instructionSign.position.set(this.origin.x, this.origin.y + 4, this.origin.z + 8);
-    instructionSign.rotation.x = -0.3;
-    this.addMesh(scene, instructionSign);
 
     // Build initial portal grid
     this.rebuildPortalGrid();

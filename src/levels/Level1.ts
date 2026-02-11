@@ -73,7 +73,7 @@ export class Level1 extends LevelChunk {
   protected build(scene: THREE.Scene, world: RAPIER.World): void {
     // Hallway dimensions
     const hallwayWidth = 12;
-    const hallwayLength = 320;
+    const hallwayLength = 320 * 1.5;
     const hallwayHeight = 8;
     
     // Color palette - gradient from bright to dark
@@ -99,7 +99,7 @@ export class Level1 extends LevelChunk {
 
     this.enqueueBuildStep(() => {
       // === CEILING with gradient ===
-      this.createGradientCeiling(scene, hallwayWidth, hallwayLength, hallwayHeight, brightCeiling, darkCeiling);
+      this.createGradientCeiling(scene, world, hallwayWidth, hallwayLength, hallwayHeight, brightCeiling, darkCeiling);
     });
 
     this.enqueueBuildStep(() => {
@@ -133,10 +133,6 @@ export class Level1 extends LevelChunk {
       const backZ = hallwayLength / 2 - 5;
 
       // Level 99 portal (blue - Campaign) - left side
-      this.createBox(scene, world, new THREE.Vector3(-4, 2.5, backZ), new THREE.Vector3(0.15, 5, 0.15), trimColor);
-      this.createBox(scene, world, new THREE.Vector3(-1, 2.5, backZ), new THREE.Vector3(0.15, 5, 0.15), trimColor);
-      this.createBox(scene, world, new THREE.Vector3(-2.5, 5.4, backZ), new THREE.Vector3(3.3, 0.15, 0.15), trimColor);
-
       this.addPortal(
         scene, world,
         new THREE.Vector3(-2.5, 2, backZ),
@@ -146,10 +142,6 @@ export class Level1 extends LevelChunk {
       );
 
       // Level 0 portal (orange - Stress Test) - right side
-      this.createBox(scene, world, new THREE.Vector3(1, 2.5, backZ), new THREE.Vector3(0.15, 5, 0.15), trimColor);
-      this.createBox(scene, world, new THREE.Vector3(4, 2.5, backZ), new THREE.Vector3(0.15, 5, 0.15), trimColor);
-      this.createBox(scene, world, new THREE.Vector3(2.5, 5.4, backZ), new THREE.Vector3(3.3, 0.15, 0.15), trimColor);
-
       this.addPortal(
         scene, world,
         new THREE.Vector3(2.5, 2, backZ),
@@ -547,6 +539,7 @@ export class Level1 extends LevelChunk {
    */
   private createGradientCeiling(
     scene: THREE.Scene,
+    world: RAPIER.World,
     width: number,
     length: number,
     height: number,
@@ -564,6 +557,12 @@ export class Level1 extends LevelChunk {
     ceiling.position.set(this.origin.x, this.origin.y + height, this.origin.z);
     scene.add(ceiling);
     this.objects.push(ceiling);
+
+    const ceilingBodyDesc = RAPIER.RigidBodyDesc.fixed()
+      .setTranslation(this.origin.x, this.origin.y + height + 0.05, this.origin.z);
+    const ceilingBody = world.createRigidBody(ceilingBodyDesc);
+    world.createCollider(RAPIER.ColliderDesc.cuboid(width / 2, 0.05, length / 2), ceilingBody);
+    this.addBody(ceilingBody);
   }
 
   /**

@@ -286,7 +286,7 @@ export class Level2 extends LevelChunk {
 
     this.enqueueBuildStep(() => {
       // === CEILING with grid ===
-      this.createGridCeiling(scene, roomWidth, roomDepth, roomHeight, cyanGlow, darkTeal);
+      this.createGridCeiling(scene, world, roomWidth, roomDepth, roomHeight, cyanGlow, darkTeal);
     });
 
     this.enqueueBuildStep(() => {
@@ -679,6 +679,7 @@ export class Level2 extends LevelChunk {
    */
   private createGridCeiling(
     scene: THREE.Scene,
+    world: RAPIER.World,
     width: number,
     depth: number,
     height: number,
@@ -737,6 +738,12 @@ export class Level2 extends LevelChunk {
     scene.add(grid);
     this.objects.push(grid);
     this.lineMaterials.push(gridMat);
+
+    const ceilingBodyDesc = RAPIER.RigidBodyDesc.fixed()
+      .setTranslation(this.origin.x, this.origin.y + height + 0.05, this.origin.z);
+    const ceilingBody = world.createRigidBody(ceilingBodyDesc);
+    world.createCollider(RAPIER.ColliderDesc.cuboid(width / 2, 0.05, depth / 2), ceilingBody);
+    this.addBody(ceilingBody);
   }
 
   /**
