@@ -73,7 +73,7 @@ export class Level1 extends LevelChunk {
   protected build(scene: THREE.Scene, world: RAPIER.World): void {
     // Hallway dimensions
     const hallwayWidth = 12;
-    const hallwayLength = 320 * 1.5;
+    const hallwayLength = 320;
     const hallwayHeight = 8;
     
     // Color palette - gradient from bright to dark

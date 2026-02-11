@@ -104,8 +104,7 @@ export class Portal {
   private targetScale = 1;
   private scene: THREE.Scene;
   private basePosition: THREE.Vector3;
-  private sparkDensity = 1.0; // 1.0 = full, 0.25 = 25% of particles visible
-  private cachedSizes: Float32Array | null = null; // Cache for restoring after LOD
+  private sparkDensity = 1.0; // 1.0 = full simulation load, 0.5 = ~50% spawn rate/load
   private particleUpdatesEnabled = true; // Skip CPU particle updates when portal not visible
   private particlesVisible = true; // Debug toggle for particles
   
@@ -515,13 +514,12 @@ export class Portal {
     const angles = this.sparkData.angles;
     const radii = this.sparkData.radii;
     const spinSpeeds = this.sparkData.spinSpeeds;
-
     // Scale spawn rate based on portal size (performance optimization)
     // Shrunk portals spawn fewer particles
     const scaleMultiplier = this.expansionEnabled 
       ? Math.max(PARTICLE_SCALE_MIN, this.currentScale) 
       : 1;
-    const effectiveSpawnRate = SPARK_SPAWN_RATE * scaleMultiplier;
+    const effectiveSpawnRate = SPARK_SPAWN_RATE * scaleMultiplier * this.sparkDensity;
 
     // Spawn new particles using free-list (O(1), no dead-slot scan).
     this.sparkSpawnAccum += effectiveSpawnRate * dt;
@@ -1075,42 +1073,14 @@ export class Portal {
   }
 
   /**
-   * Set spark particle density (for LOD when viewed through portals)
-   * Immediately applies to the size buffer for current frame rendering
+   * Set spark simulation density.
+   * Scales spawn rate to reduce CPU/GPU load.
    * @param density 1.0 = full particles, 0.25 = 25% of particles
    */
   setSparkDensity(density: number): void {
     const newDensity = Math.max(0, Math.min(1, density));
-    
-    if (!this.sparkData || !this.sparkSystem) return;
-    
-    const sizes = this.sparkData.sizes;
-    
-    // Reducing density - cache original sizes first
-    if (newDensity < 1.0 && this.sparkDensity === 1.0) {
-      // Cache current sizes before modifying
-      if (!this.cachedSizes) {
-        this.cachedSizes = new Float32Array(sizes.length);
-      }
-      this.cachedSizes.set(sizes);
-      
-      // Apply reduced density - hide some particles
-      const step = Math.ceil(1 / newDensity);
-      for (let i = 0; i < sizes.length; i++) {
-        if ((i % step) !== 0) {
-          sizes[i] = 0;
-        }
-      }
-    }
-    // Restoring to full density - restore from cache
-    else if (newDensity === 1.0 && this.sparkDensity < 1.0 && this.cachedSizes) {
-      sizes.set(this.cachedSizes);
-    }
-    
+    if (Math.abs(this.sparkDensity - newDensity) < 0.0001) return;
     this.sparkDensity = newDensity;
-    
-    // Mark for GPU upload
-    (this.sparkSystem.geometry.attributes.size as THREE.BufferAttribute).needsUpdate = true;
   }
 
   /**

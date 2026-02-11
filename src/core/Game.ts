@@ -326,16 +326,44 @@ export class Game {
 
   // Portal resolution options (for debug 5 key). -1 = native screen resolution.
   private readonly PORTAL_RES_OPTIONS = [256, 512, 1024, 2048, 4096, -1];
-  private portalResIndex = 3; // Default to 2048
+  private portalResIndex = 5; // Default to Native (will be set by quality)
   private portalResManualOverride = false; // True when user manually cycles
 
   // Quality presets
-  private readonly QUALITY_PRESETS = {
-    low: { resolutionScale: 1.0, maxPortalRes: 512 },
-    med: { resolutionScale: 1.5, maxPortalRes: 1024 },
-    high: { resolutionScale: -1, maxPortalRes: 2048 }, // -1 = native (devicePixelRatio)
+  private readonly QUALITY_PRESETS: Record<'low' | 'med' | 'high' | 'ultra', {
+    resolutionScale: number;
+    maxPortalRes: number;
+    throughPortalParticleUpdates: boolean;
+    particleLoadScale: number;
+  }> = {
+    low: {
+      resolutionScale: 1.0,
+      maxPortalRes: 1024,
+      throughPortalParticleUpdates: false,
+      particleLoadScale: 0.5,
+    },
+    med: {
+      resolutionScale: 1.5,
+      maxPortalRes: 2048,
+      throughPortalParticleUpdates: true,
+      particleLoadScale: 0.75,
+    },
+    high: {
+      resolutionScale: -1,
+      maxPortalRes: -1, // Native portal resolution
+      throughPortalParticleUpdates: true,
+      particleLoadScale: 0.8,
+    },
+    ultra: {
+      resolutionScale: -1,
+      maxPortalRes: -1, // Native portal resolution
+      throughPortalParticleUpdates: true,
+      particleLoadScale: 1.0,
+    },
   };
-  private currentQuality: 'low' | 'med' | 'high' = 'high';
+  private currentQuality: 'low' | 'med' | 'high' | 'ultra' = 'high';
+  private throughPortalParticleUpdates = true;
+  private portalParticleLoadScale = 1.0;
 
   // Post-processing for dithering (reduces color banding)
   private mainRenderTarget: THREE.WebGLRenderTarget = null!;
@@ -606,7 +634,7 @@ export class Game {
   /**
    * Apply quality preset
    */
-  private applyQuality(quality: 'low' | 'med' | 'high'): void {
+  private applyQuality(quality: 'low' | 'med' | 'high' | 'ultra'): void {
     this.currentQuality = quality;
     const preset = this.QUALITY_PRESETS[quality];
     
@@ -633,6 +661,11 @@ export class Game {
       }
       this.portalRenderer.setMaxResolution(preset.maxPortalRes);
     }
+
+    // Apply quality-driven particle behavior.
+    this.throughPortalParticleUpdates = preset.throughPortalParticleUpdates;
+    this.portalParticleLoadScale = preset.particleLoadScale;
+    this.applyPortalParticleQuality();
     
     // Update quality button states
     this.qualityBtns.forEach(btn => {
@@ -989,7 +1022,7 @@ export class Game {
     // Quality buttons
     this.qualityBtns.forEach(btn => {
       btn.addEventListener('click', () => {
-        const quality = btn.dataset.quality as 'low' | 'med' | 'high';
+        const quality = btn.dataset.quality as 'low' | 'med' | 'high' | 'ultra';
         if (quality) {
           this.applyQuality(quality);
         }
@@ -1569,7 +1602,12 @@ export class Game {
     // Disable particle updates for off-screen portals (CPU optimization)
     // Bounding spheres are still updated for GPU frustum culling during portal renders
     if (this.debugToggles.particles) {
-      this.portalRenderer.updateParticleVisibility(allPortals, this.player.currentLevelId);
+      this.applyPortalParticleQuality(allPortals);
+      this.portalRenderer.updateParticleVisibility(
+        allPortals,
+        this.player.currentLevelId,
+        this.throughPortalParticleUpdates
+      );
     }
     
     for (const portal of allPortals) {
@@ -2113,6 +2151,9 @@ export class Game {
         const portalRes = portalResValue === -1 ? 'Native' : String(portalResValue);
         const portalResOverride = this.portalResManualOverride ? ' (manual)' : '';
         const portalRTFormat = this.debugToggles.portalHalfFloat ? 'F16' : 'U8';
+        const toggleStatus = (on: boolean) => (on ? 'ON' : 'OFF');
+        const portalParticleLoad = `${Math.round(this.portalParticleLoadScale * 100)}%`;
+        const throughPortalParticleStatus = toggleStatus(this.throughPortalParticleUpdates);
         const rt = this.renderTargetStats;
         const canvasW = window.innerWidth;
         const canvasH = window.innerHeight;
@@ -2139,8 +2180,6 @@ export class Game {
         for (const meta of SIM_BREAKDOWN_META) {
           simTotalMs += this.simBreakdownDisplay[meta.key];
         }
-
-        const toggleStatus = (on: boolean) => (on ? 'ON' : 'OFF');
 
         lines.push(`P to hide debug | ${statsFreezeHint} | L: AA | R: Res`);
         lines.push('');
@@ -2178,6 +2217,7 @@ export class Game {
         }
         lines.push(`Draw Calls: ${perf.drawCalls} | Triangles: ${(perf.triangles / 1000).toFixed(1)}k | Textures: ${perf.textures} | LineMats: ${perf.lineMaterialCount}`);
         lines.push(`Portals: ${perf.portalTotal} total, ${perf.portalVisible} visible | Max Res: ${portalRes}${portalResOverride} | Portal RT: ${portalRTFormat}`);
+        lines.push(`Portal Particles: ${portalParticleLoad} load | Through-Portal Sim: ${throughPortalParticleStatus}`);
         lines.push('');
         lines.push('== RENDER TARGET ==');
         lines.push(`Canvas: ${canvasW}x${canvasH} | DPR: ${dpr.toFixed(2)} (using ${currentDpr.toFixed(2)})`);
@@ -2273,6 +2313,20 @@ export class Game {
     const type = this.debugToggles.portalHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType;
     for (const portal of this.levelManager.getAllPortals()) {
       portal.setRenderTargetType(type);
+    }
+  }
+
+  /**
+   * Apply the configured global portal particle load scale.
+   * This is a quality-level control (for example Low = 50%).
+   */
+  private applyPortalParticleQuality(portals?: Portal[]): void {
+    const targetDensity = Math.max(0, Math.min(1, this.portalParticleLoadScale));
+    const all = portals ?? this.levelManager.getAllPortals();
+    for (const portal of all) {
+      if (Math.abs(portal.getSparkDensity() - targetDensity) > 0.0001) {
+        portal.setSparkDensity(targetDensity);
+      }
     }
   }
 }
