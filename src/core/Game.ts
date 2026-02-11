@@ -116,6 +116,7 @@ export class Game {
   private pauseHint: HTMLElement;
   private pauseOverlay: HTMLElement;
   private qualityBtns: NodeListOf<HTMLElement>;
+  private frameRateBtns: NodeListOf<HTMLElement>;
   private currentSignpostMessage: string | null = null; // Currently displayed signpost message
   private isPaused = false; // Game pause state
   private resumeTime = 0; // Timestamp of last resume, used to prevent immediate re-pause
@@ -164,6 +165,13 @@ export class Game {
   private frameCount = 0;
   private fps = 0;
   private fpsUpdateAccum = 0;
+  private frameRateCap: number | null = 120;
+  private frameRateIntervalMs = 1000 / 120;
+  private lastRAFCallbackTime = performance.now();
+  private frameCapAccumulatorMs = 0;
+  // rAF timestamps jitter slightly around the ideal interval; allow a small early tolerance
+  // to avoid accidental extra frame skips (e.g. falling from 60 cap to ~30-40 effective).
+  private readonly FRAME_CAP_EPSILON_MS = 0.75;
 
   // Performance profiling
   private perfStats = {
@@ -224,8 +232,6 @@ export class Game {
   private showPerfStats = false;
   private isStatsFrozen = false;
   private readonly hudLineBuffer: string[] = [];
-  private readonly TARGET_FPS = 240;
-  private readonly TARGET_FRAME_MS = 1000 / this.TARGET_FPS;
 
   // Full requestAnimationFrame callback audit (end-to-end CPU breakdown)
   private frameAudit = {
@@ -360,6 +366,7 @@ export class Game {
     this.pauseHint = null!;
     this.pauseOverlay = null!;
     this.qualityBtns = null!;
+    this.frameRateBtns = null!;
   }
 
   async init(): Promise<void> {
@@ -408,6 +415,7 @@ export class Game {
     this.pauseHint = document.getElementById('pause-hint')!;
     this.pauseOverlay = document.getElementById('pause-overlay')!;
     this.qualityBtns = document.querySelectorAll('.quality-btn') as NodeListOf<HTMLElement>;
+    this.frameRateBtns = document.querySelectorAll('.framerate-btn') as NodeListOf<HTMLElement>;
 
     // Setup input
     this.input = new InputManager();
@@ -636,6 +644,41 @@ export class Game {
     });
     
     // Render one frame so quality change is visible while paused
+    if (this.isPaused) {
+      this.renderOneFrame();
+    }
+  }
+
+  /**
+   * Apply frame rate cap for requestAnimationFrame processing.
+   * Pass null for unlocked.
+   */
+  private applyFrameRateCap(cap: number | null): void {
+    this.frameRateCap = cap;
+    this.frameRateIntervalMs = cap ? (1000 / cap) : 0;
+
+    // Reset FPS smoothing window so reported FPS settles quickly after cap change.
+    this.frameCount = 0;
+    this.fpsUpdateAccum = 0;
+
+    // Reset delta baseline to avoid a large one-frame dt jump when changing cap.
+    const now = performance.now();
+    this.lastFrameTime = now;
+    this.lastRAFCallbackTime = now;
+    this.frameCapAccumulatorMs = 0;
+
+    this.frameRateBtns.forEach(btn => {
+      const value = btn.dataset.framerate;
+      const isActive = (cap === null && value === 'unlocked')
+        || (cap !== null && value === String(cap));
+      if (isActive) {
+        btn.classList.add('active');
+      } else {
+        btn.classList.remove('active');
+      }
+    });
+
+    // Render one frame so selection changes are visible while paused.
     if (this.isPaused) {
       this.renderOneFrame();
     }
@@ -952,9 +995,27 @@ export class Game {
         }
       });
     });
+
+    // Frame rate buttons
+    this.frameRateBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        const value = btn.dataset.framerate;
+        if (!value) return;
+        if (value === 'unlocked') {
+          this.applyFrameRateCap(null);
+          return;
+        }
+        const parsed = Number(value);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          this.applyFrameRateCap(parsed);
+        }
+      });
+    });
     
     // Apply default quality on startup
     this.applyQuality(this.currentQuality);
+    // Default frame rate cap on startup
+    this.applyFrameRateCap(120);
   }
 
   private setStatsFrozen(frozen: boolean): void {
@@ -994,11 +1055,30 @@ export class Game {
     if (!this.running) return;
     requestAnimationFrame(this.animate);
 
+    const now = performance.now();
+    const rafDelta = now - this.lastRAFCallbackTime;
+    this.lastRAFCallbackTime = now;
+    if (this.frameRateCap !== null) {
+      this.frameCapAccumulatorMs += rafDelta;
+      const minElapsed = Math.max(0, this.frameRateIntervalMs - this.FRAME_CAP_EPSILON_MS);
+      if (this.frameCapAccumulatorMs < minElapsed) {
+        return;
+      }
+      // Consume one target interval but keep remainder to avoid long-term cadence drift.
+      this.frameCapAccumulatorMs = Math.max(0, this.frameCapAccumulatorMs - this.frameRateIntervalMs);
+      // After large stalls, drop excess carry so limiter recovers quickly.
+      const maxCarry = this.frameRateIntervalMs * 2;
+      if (this.frameCapAccumulatorMs > maxCarry) {
+        this.frameCapAccumulatorMs = this.frameRateIntervalMs;
+      }
+    } else {
+      this.frameCapAccumulatorMs = 0;
+    }
+
     // Reset render stats for this frame (accumulates across all render calls)
     this.renderer.info.reset();
 
     // FPS calculation
-    const now = performance.now();
     const frameDelta = now - this.lastFrameTime;
     const frameDeltaSec = Math.min(frameDelta / 1000, this.MAX_FRAME_DELTA_SEC);
     this.beginFrameAudit(now, frameDelta);
@@ -2041,12 +2121,17 @@ export class Game {
         const msPerMpx = rt.megapixels > 0 && perf.gpuTime >= 0 ? (perf.gpuTime / rt.megapixels).toFixed(2) : 'N/A';
         const audit = this.frameAuditDisplay;
         const statsFreezeHint = this.isStatsFrozen ? 'F: Resume Stats' : 'F: Pause Stats';
-        const frameBudgetMs = this.TARGET_FRAME_MS;
-        const cpuBudgetDelta = audit.callbackCpuMs - frameBudgetMs;
-        const cpuBudgetLabel = cpuBudgetDelta <= 0
-          ? `${Math.abs(cpuBudgetDelta).toFixed(2)}ms headroom`
-          : `${cpuBudgetDelta.toFixed(2)}ms over`;
-        const budgetPctRaw = frameBudgetMs > 0 ? (audit.callbackCpuMs / frameBudgetMs) * 100 : 0;
+        const frameRateLabel = this.frameRateCap !== null ? `${this.frameRateCap}` : 'Unlocked';
+        const frameBudgetMs = this.frameRateCap !== null ? (1000 / this.frameRateCap) : null;
+        const cpuBudgetDelta = frameBudgetMs !== null ? (audit.callbackCpuMs - frameBudgetMs) : 0;
+        const cpuBudgetLabel = frameBudgetMs !== null
+          ? (cpuBudgetDelta <= 0
+              ? `${Math.abs(cpuBudgetDelta).toFixed(2)}ms headroom`
+              : `${cpuBudgetDelta.toFixed(2)}ms over`)
+          : 'No CPU frame cap';
+        const budgetPctRaw = frameBudgetMs !== null && frameBudgetMs > 0
+          ? (audit.callbackCpuMs / frameBudgetMs) * 100
+          : 0;
         const budgetPct = Math.max(0, Math.min(100, budgetPctRaw));
         const unaccountedPct = audit.callbackCpuMs > 0 ? (audit.unaccountedMs / audit.callbackCpuMs) * 100 : 0;
 
@@ -2059,7 +2144,7 @@ export class Game {
 
         lines.push(`P to hide debug | ${statsFreezeHint} | L: AA | R: Res`);
         lines.push('');
-        lines.push(`FPS: ${this.fps} | Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)}) | Quality: ${qualityLabel} | Res: ${resScale}`);
+        lines.push(`FPS: ${this.fps} | Cap: ${frameRateLabel} | Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)}) | Quality: ${qualityLabel} | Res: ${resScale}`);
         lines.push(`Velocity: (${fmt(vel.x, 2)}, ${fmt(vel.y, 2)}, ${fmt(vel.z, 2)}) | Speed: ${speed}`);
         lines.push(`Current Level: ${this.player.currentLevelId} | Grapple: ${grappleStatus}`);
         lines.push(`Loaded Levels: [${loadedLevels}]`);
@@ -2072,7 +2157,11 @@ export class Game {
         lines.push(`Physics: ${perf.physics.toFixed(2)}ms | Particles: ${perf.particles.toFixed(2)}ms`);
         lines.push(`Portal Render: ${perf.portalRender.toFixed(2)}ms | Main: ${perf.mainRender.toFixed(2)}ms | Post: ${perf.postProcess.toFixed(2)}ms`);
         lines.push(`GPU Render: Portal ${gpuPortalStr} | Main ${gpuMainStr} | Post ${gpuPostStr}`);
-        lines.push(`Frame Budget (240 FPS): ${audit.callbackCpuMs.toFixed(2)}ms / ${frameBudgetMs.toFixed(2)}ms (${budgetPct.toFixed(1)}%)`);
+        if (frameBudgetMs !== null) {
+          lines.push(`Frame Budget (${this.frameRateCap} FPS): ${audit.callbackCpuMs.toFixed(2)}ms / ${frameBudgetMs.toFixed(2)}ms (${budgetPct.toFixed(1)}%)`);
+        } else {
+          lines.push('Frame Budget (Unlocked): N/A');
+        }
         lines.push(`${cpuBudgetLabel} | Accounted ${audit.accountedMs.toFixed(2)}ms | Unaccounted ${audit.unaccountedMs.toFixed(3)}ms (${unaccountedPct.toFixed(1)}%)`);
         lines.push(`Frame Composition: Sim Steps ${audit.simSteps} | rAF ${audit.frameIntervalMs.toFixed(2)}ms | Wait ${audit.preCallbackWaitMs.toFixed(2)}ms`);
         for (const meta of FRAME_AUDIT_PHASE_META) {

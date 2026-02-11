@@ -566,7 +566,14 @@
         display: flex;
         gap: 8px;
       }
-      .quality-btn {
+      .framerate-options {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        justify-content: center;
+      }
+      .quality-btn,
+      .framerate-btn {
         position: relative;
         padding: 10px 24px;
         background: rgba(0, 212, 170, 0.04);
@@ -582,7 +589,8 @@
         letter-spacing: 1px;
         overflow: hidden;
       }
-      .quality-btn::before {
+      .quality-btn::before,
+      .framerate-btn::before {
         content: '';
         position: absolute;
         inset: 0;
@@ -597,19 +605,23 @@
         pointer-events: none;
         transition: all 0.15s ease;
       }
-      .quality-btn:hover {
+      .quality-btn:hover,
+      .framerate-btn:hover {
         background: rgba(0, 212, 170, 0.1);
         color: #ffffff;
       }
-      .quality-btn:hover::before {
+      .quality-btn:hover::before,
+      .framerate-btn:hover::before {
         background: linear-gradient(135deg, rgba(255, 107, 53, 0.6) 0%, rgba(0, 212, 170, 0.6) 100%);
       }
-      .quality-btn.active {
+      .quality-btn.active,
+      .framerate-btn.active {
         background: rgba(0, 212, 170, 0.12);
         color: #00d4aa;
         box-shadow: 0 0 15px rgba(0, 212, 170, 0.1);
       }
-      .quality-btn.active::before {
+      .quality-btn.active::before,
+      .framerate-btn.active::before {
         background: linear-gradient(135deg, #ff6b35 0%, #00d4aa 100%);
       }
       /* Divider line */
@@ -653,6 +665,17 @@
               <button class="quality-btn" data-quality="low">Low</button>
               <button class="quality-btn" data-quality="med">Med</button>
               <button class="quality-btn active" data-quality="high">High</button>
+            </div>
+          </div>
+          <div class="pause-divider"></div>
+          <div class="quality-selector">
+            <span class="quality-label">Frame Rate</span>
+            <div class="framerate-options">
+              <button class="framerate-btn" data-framerate="60">60</button>
+              <button class="framerate-btn active" data-framerate="120">120</button>
+              <button class="framerate-btn" data-framerate="144">144</button>
+              <button class="framerate-btn" data-framerate="240">240</button>
+              <button class="framerate-btn" data-framerate="unlocked">Unlocked</button>
             </div>
           </div>
         </div>
