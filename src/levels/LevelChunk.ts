@@ -19,6 +19,8 @@ export abstract class LevelChunk {
   protected signposts: Signpost[] = [];
   protected isLoaded = false;
   protected isStreamingLoad = false;
+  protected objectsRoot: THREE.Group | null = null;
+  protected portalsRoot: THREE.Group | null = null;
   private buildSteps: Array<() => void> = [];
   private objectsVisibilityState: boolean | null = null;
   private portalsVisibilityState: boolean | null = null;
@@ -54,6 +56,7 @@ export abstract class LevelChunk {
     this.buildSteps = [];
     this.objectsVisibilityState = null;
     this.portalsVisibilityState = null;
+    this.ensureRootGroups(scene);
     this.build(scene, world);
 
     if (!streaming || this.buildSteps.length === 0) {
@@ -106,15 +109,8 @@ export abstract class LevelChunk {
 
     // Remove Three.js objects
     for (const obj of this.objects) {
-      scene.remove(obj);
-      if (obj instanceof THREE.Mesh) {
-        obj.geometry.dispose();
-        if (Array.isArray(obj.material)) {
-          obj.material.forEach(m => m.dispose());
-        } else {
-          obj.material.dispose();
-        }
-      }
+      obj.parent?.remove(obj);
+      this.disposeObjectResources(obj);
     }
 
     // Remove physics bodies
@@ -129,8 +125,19 @@ export abstract class LevelChunk {
 
     // Remove signposts
     for (const signpost of this.signposts) {
-      scene.remove(signpost.mesh);
+      signpost.mesh.parent?.remove(signpost.mesh);
       signpost.dispose();
+    }
+
+    if (this.objectsRoot) {
+      scene.remove(this.objectsRoot);
+      this.objectsRoot.clear();
+      this.objectsRoot = null;
+    }
+    if (this.portalsRoot) {
+      scene.remove(this.portalsRoot);
+      this.portalsRoot.clear();
+      this.portalsRoot = null;
     }
 
     this.objects = [];
@@ -158,9 +165,7 @@ export abstract class LevelChunk {
    */
   setObjectsVisible(visible: boolean): void {
     if (!this.beginObjectsVisibilityUpdate(visible)) return;
-    for (const obj of this.objects) {
-      obj.visible = visible;
-    }
+    if (this.objectsRoot) this.objectsRoot.visible = visible;
   }
 
   /**
@@ -170,10 +175,10 @@ export abstract class LevelChunk {
    */
   setPortalsVisible(visible: boolean): void {
     if (!this.beginPortalsVisibilityUpdate(visible)) return;
+    if (this.portalsRoot) this.portalsRoot.visible = visible;
     for (const portal of this.portals) {
-      portal.mesh.visible = visible;
-      // Don't touch border.visible - managed by PortalRenderer
-      // Respect the portal's particle visibility flag (debug toggle)
+      // Don't touch mesh/border visibility here - managed by PortalRenderer.
+      // Respect the portal's particle visibility flag (debug toggle).
       const sparkSystem = portal.getSparkSystem();
       if (sparkSystem) sparkSystem.visible = visible && portal.areParticlesVisible();
     }
@@ -208,11 +213,30 @@ export abstract class LevelChunk {
    * Helper to add a mesh and track it
    */
   protected addMesh(scene: THREE.Scene, mesh: THREE.Mesh): void {
+    this.addObject(scene, mesh);
+  }
+
+  /**
+   * Helper to add and track a scene object under this level's object root.
+   */
+  protected addObject(scene: THREE.Scene, object: THREE.Object3D): void {
     if (this.objectsVisibilityState !== null) {
-      mesh.visible = this.objectsVisibilityState;
+      object.visible = this.objectsVisibilityState;
     }
-    scene.add(mesh);
-    this.objects.push(mesh);
+    this.getObjectsRoot(scene).add(object);
+    this.objects.push(object);
+    this.contentVersion++;
+  }
+
+  /**
+   * Attach an object to this level's root without tracking/disposal bookkeeping.
+   * Useful for level-local temporary visuals with custom lifecycle handling.
+   */
+  protected attachToObjectsRoot(scene: THREE.Scene, object: THREE.Object3D): void {
+    if (this.objectsVisibilityState !== null) {
+      object.visible = this.objectsVisibilityState;
+    }
+    this.getObjectsRoot(scene).add(object);
     this.contentVersion++;
   }
 
@@ -236,9 +260,16 @@ export abstract class LevelChunk {
     options?: PortalOptions
   ): Portal {
     const worldPosition = localPosition.clone().add(this.origin);
-    const portal = new Portal(scene, worldPosition, rotation, color, this.levelId, options);
+    const portal = new Portal(
+      scene,
+      worldPosition,
+      rotation,
+      color,
+      this.levelId,
+      options,
+      this.getPortalsRoot(scene)
+    );
     if (this.portalsVisibilityState !== null) {
-      portal.mesh.visible = this.portalsVisibilityState;
       const sparkSystem = portal.getSparkSystem();
       if (sparkSystem) sparkSystem.visible = this.portalsVisibilityState && portal.areParticlesVisible();
     }
@@ -337,10 +368,54 @@ export abstract class LevelChunk {
   ): Signpost {
     const worldPosition = localPosition.clone().add(this.origin);
     const signpost = new Signpost(worldPosition, message, options);
-    scene.add(signpost.mesh);
+    if (this.objectsVisibilityState !== null) {
+      signpost.mesh.visible = this.objectsVisibilityState;
+    }
+    this.getObjectsRoot(scene).add(signpost.mesh);
     this.signposts.push(signpost);
     this.contentVersion++;
     return signpost;
+  }
+
+  private ensureRootGroups(scene: THREE.Scene): void {
+    const objectsRoot = this.getObjectsRoot(scene);
+    objectsRoot.visible = this.objectsVisibilityState ?? true;
+
+    const portalsRoot = this.getPortalsRoot(scene);
+    portalsRoot.visible = this.portalsVisibilityState ?? true;
+  }
+
+  private getObjectsRoot(scene: THREE.Scene): THREE.Group {
+    if (this.objectsRoot) return this.objectsRoot;
+    const root = new THREE.Group();
+    root.name = `Level${this.levelId}_Objects`;
+    scene.add(root);
+    this.objectsRoot = root;
+    return root;
+  }
+
+  private getPortalsRoot(scene: THREE.Scene): THREE.Group {
+    if (this.portalsRoot) return this.portalsRoot;
+    const root = new THREE.Group();
+    root.name = `Level${this.levelId}_Portals`;
+    scene.add(root);
+    this.portalsRoot = root;
+    return root;
+  }
+
+  private disposeObjectResources(root: THREE.Object3D): void {
+    root.traverse((obj) => {
+      const meshLike = obj as THREE.Object3D & {
+        geometry?: { dispose: () => void };
+        material?: THREE.Material | THREE.Material[];
+      };
+      meshLike.geometry?.dispose();
+      if (Array.isArray(meshLike.material)) {
+        for (const mat of meshLike.material) mat.dispose();
+      } else {
+        meshLike.material?.dispose();
+      }
+    });
   }
 
   /**
@@ -356,6 +431,43 @@ export abstract class LevelChunk {
    */
   getContentVersion(): number {
     return this.contentVersion;
+  }
+
+  /**
+   * Shift this level chunk and all loaded runtime state by a world offset.
+   * Keeps local-level relationships intact while re-centering world coordinates.
+   */
+  applyWorldOffset(offset: THREE.Vector3): void {
+    this.origin.add(offset);
+
+    if (!this.isLoaded) return;
+
+    // Shift all level-owned scene roots (includes tracked and untracked attachments).
+    if (this.objectsRoot) {
+      for (const child of this.objectsRoot.children) {
+        child.position.add(offset);
+      }
+    }
+
+    // Keep signpost trigger positions aligned with their shifted meshes.
+    for (const signpost of this.signposts) {
+      signpost.position.add(offset);
+    }
+
+    // Shift all level-owned physics bodies.
+    for (const body of this.bodies) {
+      const t = body.translation();
+      body.setTranslation({
+        x: t.x + offset.x,
+        y: t.y + offset.y,
+        z: t.z + offset.z,
+      }, true);
+    }
+
+    // Portals own additional runtime state (camera, particles, border body).
+    for (const portal of this.portals) {
+      portal.applyWorldOffset(offset);
+    }
   }
 
   /**

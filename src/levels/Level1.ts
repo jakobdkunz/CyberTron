@@ -555,8 +555,7 @@ export class Level1 extends LevelChunk {
     const ceiling = new THREE.Mesh(ceilingGeo, ceilingMat);
     ceiling.rotation.x = Math.PI / 2;
     ceiling.position.set(this.origin.x, this.origin.y + height, this.origin.z);
-    scene.add(ceiling);
-    this.objects.push(ceiling);
+        this.addObject(scene, ceiling);
 
     const ceilingBodyDesc = RAPIER.RigidBodyDesc.fixed()
       .setTranslation(this.origin.x, this.origin.y + height + 0.05, this.origin.z);
@@ -590,8 +589,7 @@ export class Level1 extends LevelChunk {
     const leftWall = new THREE.Mesh(leftWallGeo, leftWallMat);
     leftWall.rotation.y = Math.PI / 2;
     leftWall.position.set(this.origin.x - width / 2, this.origin.y + height / 2, this.origin.z);
-    scene.add(leftWall);
-    this.objects.push(leftWall);
+        this.addObject(scene, leftWall);
 
     // Left baseboard with gradient
     this.createGradientBaseboard(scene, -width / 2 + trimDepth / 2, length, baseboardHeight, trimDepth, trimColor);
@@ -611,8 +609,7 @@ export class Level1 extends LevelChunk {
     const rightWall = new THREE.Mesh(rightWallGeo, rightWallMat);
     rightWall.rotation.y = -Math.PI / 2;
     rightWall.position.set(this.origin.x + width / 2, this.origin.y + height / 2, this.origin.z);
-    scene.add(rightWall);
-    this.objects.push(rightWall);
+        this.addObject(scene, rightWall);
 
     // Right baseboard with gradient
     this.createGradientBaseboard(scene, width / 2 - trimDepth / 2, length, baseboardHeight, trimDepth, trimColor);
@@ -647,8 +644,7 @@ export class Level1 extends LevelChunk {
     
     const base = new THREE.Mesh(baseGeo, baseMat);
     base.position.set(this.origin.x + xPos, this.origin.y + height / 2, this.origin.z);
-    scene.add(base);
-    this.objects.push(base);
+        this.addObject(scene, base);
   }
 
   /**
@@ -681,8 +677,7 @@ export class Level1 extends LevelChunk {
     const backBaseGeo = new THREE.BoxGeometry(width, baseboardHeight, trimDepth);
     const backBase = new THREE.Mesh(backBaseGeo, backBaseMat);
     backBase.position.set(this.origin.x, this.origin.y + baseboardHeight / 2, this.origin.z + backWallZ - trimDepth / 2);
-    scene.add(backBase);
-    this.objects.push(backBase);
+        this.addObject(scene, backBase);
 
     // Back wall physics
     const backWallBody = RAPIER.RigidBodyDesc.fixed()
@@ -717,7 +712,6 @@ export class Level1 extends LevelChunk {
     // Subtle ambient at dark end so it's not pitch black (portal provides some glow)
     const darkAmbient = new THREE.PointLight(0x00d4ff, 0.15, 25);
     darkAmbient.position.set(this.origin.x, this.origin.y + 3, this.origin.z - hallwayLength / 2 + 5);
-    scene.add(darkAmbient);
-    this.objects.push(darkAmbient);
+        this.addObject(scene, darkAmbient);
   }
 }

@@ -102,7 +102,7 @@ export class Portal {
   private sparkSpawnAccum = 0;
   private currentScale = 1;
   private targetScale = 1;
-  private scene: THREE.Scene;
+  private parent: THREE.Object3D;
   private basePosition: THREE.Vector3;
   private sparkDensity = 1.0; // 1.0 = full simulation load, 0.5 = ~50% spawn rate/load
   private particleUpdatesEnabled = true; // Skip CPU particle updates when portal not visible
@@ -127,11 +127,12 @@ export class Portal {
     rotation: THREE.Euler,
     color: number,
     levelId: number,
-    options?: PortalOptions
+    options?: PortalOptions,
+    parent?: THREE.Object3D
   ) {
     this.color = color;
     this.levelId = levelId;
-    this.scene = scene;
+    this.parent = parent ?? scene;
     this.basePosition = position.clone();
     this.radius = options?.radius ?? DEFAULT_PORTAL_RADIUS;
 
@@ -163,7 +164,7 @@ export class Portal {
     this.mesh.position.copy(position);
     this.mesh.rotation.copy(rotation);
     this.mesh.userData.isPortal = true; // Mark for grapple raycast to skip
-    scene.add(this.mesh);
+    this.parent.add(this.mesh);
 
     // Portal border (visual) - gradient transparency, fades at outer edge
     const borderGeo = new THREE.TorusGeometry(this.radius, BORDER_THICKNESS, 16, 100);
@@ -209,7 +210,7 @@ export class Portal {
     this.border.rotation.copy(rotation);
     this.border.userData.isPortal = true; // Mark for grapple raycast to skip
     this.border.visible = false; // Hidden by default - particles create the visual, but shown in portal views
-    scene.add(this.border);
+    this.parent.add(this.border);
 
     // Camera for rendering portal view
     this.camera = new THREE.PerspectiveCamera(75, 1, 0.1, 1000);
@@ -333,7 +334,7 @@ export class Portal {
     this.sparkSystem.frustumCulled = true;
     geometry.boundingSphere = new THREE.Sphere(this.mesh.position.clone(), this.radius + 4);
     
-    this.scene.add(this.sparkSystem);
+    this.parent.add(this.sparkSystem);
   }
 
   /**
@@ -344,7 +345,7 @@ export class Portal {
     this.sparksEnabled = false;
 
     if (this.sparkSystem) {
-      this.scene.remove(this.sparkSystem);
+      this.sparkSystem.parent?.remove(this.sparkSystem);
       this.sparkSystem.geometry.dispose();
       (this.sparkSystem.material as THREE.Material).dispose();
       this.sparkSystem = null;
@@ -909,9 +910,9 @@ export class Portal {
   /**
    * Remove portal from scene and physics world
    */
-  dispose(scene: THREE.Scene, world?: RAPIER.World): void {
-    scene.remove(this.mesh);
-    scene.remove(this.border);
+  dispose(_scene: THREE.Scene, world?: RAPIER.World): void {
+    this.mesh.parent?.remove(this.mesh);
+    this.border.parent?.remove(this.border);
 
     // Clean up lightning
     this.disableLightning();
@@ -1129,6 +1130,43 @@ export class Portal {
   showExcludedObjects(): void {
     for (const obj of this.excludedFromView) {
       obj.visible = true;
+    }
+  }
+
+  /**
+   * Shift portal runtime state by a world offset for floating-origin rebasing.
+   */
+  applyWorldOffset(offset: THREE.Vector3): void {
+    this.mesh.position.add(offset);
+    this.border.position.add(offset);
+    this.basePosition.add(offset);
+    this.camera.position.add(offset);
+
+    if (this.moveAnimation) {
+      this.moveAnimation.startPos.add(offset);
+      this.moveAnimation.endPos.add(offset);
+    }
+
+    if (this.borderBody) {
+      const t = this.borderBody.translation();
+      this.borderBody.setTranslation({
+        x: t.x + offset.x,
+        y: t.y + offset.y,
+        z: t.z + offset.z,
+      }, true);
+    }
+
+    if (this.sparkData && this.sparkSystem) {
+      const positions = this.sparkData.positions;
+      for (let i = 0; i < positions.length; i += 3) {
+        positions[i] += offset.x;
+        positions[i + 1] += offset.y;
+        positions[i + 2] += offset.z;
+      }
+      (this.sparkSystem.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      if (this.sparkSystem.geometry.boundingSphere) {
+        this.sparkSystem.geometry.boundingSphere.center.add(offset);
+      }
     }
   }
 }

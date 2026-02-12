@@ -228,6 +228,130 @@
         border-radius: 3px;
         transform-origin: left center;
       }
+      /* Startup logo: centered between top and reticle, slanted Tron linework */
+      #load-logo {
+        --logo-start-delay: 0.38s;
+        --logo-draw-offset: 0.28s;
+        --logo-undraw-duration: 0.36s;
+        --logo-backdrop-scale-y: 0;
+        position: absolute;
+        top: 25%;
+        left: 50%;
+        width: min(94vw, 1160px);
+        transform: translate(-50%, -50%) skewX(-14deg);
+        transform-origin: center;
+        pointer-events: none;
+        z-index: 35;
+        opacity: 0;
+        filter: blur(0);
+        overflow: visible;
+        transition: opacity 0.48s ease, filter 0.48s ease;
+        animation: logo-enter 0.3s ease-out var(--logo-start-delay) forwards;
+      }
+      #load-logo.dismissed {
+        animation: none;
+      }
+      #load-logo.dismissed::before {
+        transition-delay: 0s;
+      }
+      #load-logo::before {
+        content: '';
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 220vw;
+        height: clamp(170px, 24vh, 300px);
+        transform: translate(-50%, -50%) scaleY(var(--logo-backdrop-scale-y));
+        transform-origin: center center;
+        background:
+          linear-gradient(
+            180deg,
+            rgba(6, 11, 18, 0) 0%,
+            rgba(6, 11, 18, 0.54) 24%,
+            rgba(6, 11, 18, 0.72) 50%,
+            rgba(6, 11, 18, 0.54) 76%,
+            rgba(6, 11, 18, 0) 100%
+          ),
+          linear-gradient(
+            90deg,
+            rgba(6, 11, 18, 0) 0%,
+            rgba(6, 11, 18, 0.4) 12%,
+            rgba(6, 11, 18, 0.6) 50%,
+            rgba(6, 11, 18, 0.4) 88%,
+            rgba(6, 11, 18, 0) 100%
+          );
+        filter: blur(18px);
+        border-radius: 999px;
+        opacity: 0.92;
+        transition: transform var(--logo-undraw-duration) cubic-bezier(0.33, 1, 0.68, 1) var(--logo-start-delay);
+        z-index: -1;
+      }
+      #load-logo svg {
+        width: 100%;
+        height: auto;
+        display: block;
+        overflow: visible;
+      }
+      #load-logo .logo-pulse {
+        transform-origin: center;
+        animation: logo-pulse 3.2s ease-in-out 2.5s infinite;
+      }
+      #load-logo .tron-seg {
+        fill: none;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        vector-effect: non-scaling-stroke;
+        stroke-dasharray: 760;
+        stroke-dashoffset: 760;
+        animation: logo-draw 2.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        animation-delay: calc(var(--logo-start-delay) + var(--logo-draw-offset) + var(--d, 0s));
+      }
+      #load-logo .tron-seg-outer {
+        stroke: rgba(102, 239, 255, 0.96);
+        stroke-width: 13.5;
+        filter:
+          drop-shadow(0 0 7px rgba(96, 239, 255, 0.95))
+          drop-shadow(0 0 20px rgba(0, 203, 255, 0.5));
+      }
+      #load-logo .tron-seg-inner {
+        stroke: rgba(8, 30, 51, 0.92);
+        stroke-width: 6.2;
+      }
+      #load-logo .tron-seg-hot {
+        stroke: rgba(194, 250, 255, 0.9);
+        stroke-width: 2.2;
+        filter: drop-shadow(0 0 6px rgba(116, 246, 255, 0.8));
+      }
+      @keyframes logo-enter {
+        0% {
+          opacity: 0;
+          transform: translate(-50%, -50%) skewX(-14deg) scale(1.06);
+          filter: blur(7px);
+        }
+        100% {
+          opacity: 1;
+          transform: translate(-50%, -50%) skewX(-14deg) scale(1);
+          filter: blur(0);
+        }
+      }
+      @keyframes logo-draw {
+        to {
+          stroke-dashoffset: 0;
+        }
+      }
+      @keyframes logo-undraw {
+        to {
+          stroke-dashoffset: 760;
+        }
+      }
+      @keyframes logo-pulse {
+        0%, 100% {
+          opacity: 0.9;
+        }
+        50% {
+          opacity: 1;
+        }
+      }
       /* Shared message box styling */
       .message-box {
         position: absolute;
@@ -476,16 +600,47 @@
           radial-gradient(ellipse 40% 25% at 0% 0%, rgba(255, 107, 53, 0.06) 0%, transparent 70%),
           radial-gradient(ellipse 40% 25% at 100% 100%, rgba(0, 212, 170, 0.06) 0%, transparent 70%);
       }
-      #pause-menu h1 {
-        margin: 0;
-        font-size: 36px;
-        font-weight: 600;
-        color: #00d4aa;
-        text-shadow: 0 0 25px rgba(0, 212, 170, 0.4);
-        letter-spacing: 5px;
-        text-transform: uppercase;
+      #pause-logo {
+        width: min(78vw, 720px);
+        max-width: 100%;
+        transform: skewX(-14deg);
         position: relative;
         z-index: 1;
+      }
+      #pause-logo svg {
+        width: 100%;
+        height: auto;
+        display: block;
+        overflow: visible;
+      }
+      #pause-logo .tron-seg {
+        fill: none;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        vector-effect: non-scaling-stroke;
+        stroke-dasharray: 760;
+        stroke-dashoffset: 760;
+        animation: none;
+      }
+      #pause-overlay.visible #pause-logo .tron-seg {
+        animation: logo-draw 3.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        animation-delay: 0.08s;
+      }
+      #pause-logo .tron-seg-outer {
+        stroke: rgba(102, 239, 255, 0.96);
+        stroke-width: 12.2;
+        filter:
+          drop-shadow(0 0 6px rgba(96, 239, 255, 0.95))
+          drop-shadow(0 0 14px rgba(0, 203, 255, 0.44));
+      }
+      #pause-logo .tron-seg-inner {
+        stroke: rgba(8, 30, 51, 0.92);
+        stroke-width: 5.8;
+      }
+      #pause-logo .tron-seg-hot {
+        stroke: rgba(194, 250, 255, 0.9);
+        stroke-width: 2;
+        filter: drop-shadow(0 0 5px rgba(116, 246, 255, 0.72));
       }
       .pause-menu-options {
         display: flex;
@@ -540,6 +695,14 @@
       .menu-button:active {
         transform: scale(0.98);
       }
+      #resume-btn {
+        width: auto;
+        min-width: 220px;
+        pointer-events: none;
+      }
+      #pause-overlay.visible #resume-btn {
+        pointer-events: auto;
+      }
       /* Click-through element - visually present but clicks pass to canvas */
       .click-through {
         pointer-events: none;
@@ -552,8 +715,11 @@
         align-items: center;
         gap: 10px;
         width: 100%;
-        pointer-events: auto; /* Allow interaction with quality buttons */
+        pointer-events: none; /* Enable only while pause overlay is visible */
         padding-top: 4px;
+      }
+      #pause-overlay.visible .quality-selector {
+        pointer-events: auto;
       }
       .quality-label {
         color: rgba(255, 255, 255, 0.45);
@@ -652,11 +818,70 @@
       <span>to pause</span>
     </div>
     <!-- Pause menu overlay -->
-    <div id="pause-overlay">
-      <div id="pause-menu">
-        <div class="pause-menu-inner-glow"></div>
-        <h1>Paused</h1>
-        <div class="pause-menu-options">
+      <div id="pause-overlay">
+        <div id="pause-menu">
+          <div class="pause-menu-inner-glow"></div>
+          <div id="pause-logo" aria-hidden="true">
+            <svg viewBox="0 -22 1390 228" role="presentation">
+              <g transform="translate(36 0)">
+                <!-- C -->
+                <g style="--d: 0.06s" transform="translate(0 0)">
+                  <path class="tron-seg tron-seg-outer" d="M 134 26 L 58 26 L 28 56 L 28 128 L 58 158 L 134 158" />
+                  <path class="tron-seg tron-seg-inner" d="M 134 26 L 58 26 L 28 56 L 28 128 L 58 158 L 134 158" />
+                  <path class="tron-seg tron-seg-hot" d="M 134 26 L 58 26 L 28 56 L 28 128 L 58 158 L 134 158" />
+                </g>
+                <!-- Y -->
+                <g style="--d: 0.12s" transform="translate(-22 0)">
+                  <path class="tron-seg tron-seg-outer" d="M 178 26 L 226 82 L 274 26 M 226 82 L 226 158" />
+                  <path class="tron-seg tron-seg-inner" d="M 178 26 L 226 82 L 274 26 M 226 82 L 226 158" />
+                  <path class="tron-seg tron-seg-hot" d="M 178 26 L 226 82 L 274 26 M 226 82 L 226 158" />
+                </g>
+                <!-- B -->
+                <g style="--d: 0.18s" transform="translate(-48 0)">
+                  <path class="tron-seg tron-seg-outer" d="M 324 26 L 324 158 M 324 26 L 394 26 L 420 52 L 420 78 L 394 92 L 324 92 M 394 92 L 422 118 L 422 158 L 324 158" />
+                  <path class="tron-seg tron-seg-inner" d="M 324 26 L 324 158 M 324 26 L 394 26 L 420 52 L 420 78 L 394 92 L 324 92 M 394 92 L 422 118 L 422 158 L 324 158" />
+                  <path class="tron-seg tron-seg-hot" d="M 324 26 L 324 158 M 324 26 L 394 26 L 420 52 L 420 78 L 394 92 L 324 92 M 394 92 L 422 118 L 422 158 L 324 158" />
+                </g>
+                <!-- E -->
+                <g style="--d: 0.24s" transform="translate(-62 0)">
+                  <path class="tron-seg tron-seg-outer" d="M 476 26 L 570 26 M 476 26 L 476 158 L 570 158 M 476 92 L 550 92" />
+                  <path class="tron-seg tron-seg-inner" d="M 476 26 L 570 26 M 476 26 L 476 158 L 570 158 M 476 92 L 550 92" />
+                  <path class="tron-seg tron-seg-hot" d="M 476 26 L 570 26 M 476 26 L 476 158 L 570 158 M 476 92 L 550 92" />
+                </g>
+                <!-- R -->
+                <g style="--d: 0.3s" transform="translate(-74 0)">
+                  <path class="tron-seg tron-seg-outer" d="M 624 158 L 624 26 L 694 26 L 722 54 L 722 80 L 694 108 L 624 108 M 694 108 L 730 158" />
+                  <path class="tron-seg tron-seg-inner" d="M 624 158 L 624 26 L 694 26 L 722 54 L 722 80 L 694 108 L 624 108 M 694 108 L 730 158" />
+                  <path class="tron-seg tron-seg-hot" d="M 624 158 L 624 26 L 694 26 L 722 54 L 722 80 L 694 108 L 624 108 M 694 108 L 730 158" />
+                </g>
+                <!-- T -->
+                <g style="--d: 0.36s" transform="translate(-118 0)">
+                  <path class="tron-seg tron-seg-outer" d="M 784 26 L 938 26 M 865 26 L 865 158" />
+                  <path class="tron-seg tron-seg-inner" d="M 784 26 L 938 26 M 865 26 L 865 158" />
+                  <path class="tron-seg tron-seg-hot" d="M 784 26 L 938 26 M 865 26 L 865 158" />
+                </g>
+                <!-- R -->
+                <g style="--d: 0.42s" transform="translate(-134 0)">
+                  <path class="tron-seg tron-seg-outer" d="M 980 158 L 980 26 L 1050 26 L 1078 54 L 1078 80 L 1050 108 L 980 108 M 1050 108 L 1088 158" />
+                  <path class="tron-seg tron-seg-inner" d="M 980 158 L 980 26 L 1050 26 L 1078 54 L 1078 80 L 1050 108 L 980 108 M 1050 108 L 1088 158" />
+                  <path class="tron-seg tron-seg-hot" d="M 980 158 L 980 26 L 1050 26 L 1078 54 L 1078 80 L 1050 108 L 980 108 M 1050 108 L 1088 158" />
+                </g>
+                <!-- O -->
+                <g style="--d: 0.48s" transform="translate(-118 0)">
+                  <path class="tron-seg tron-seg-outer" d="M 1140 26 L 1220 26 L 1250 56 L 1250 128 L 1220 158 L 1140 158 L 1110 128 L 1110 56 Z" />
+                  <path class="tron-seg tron-seg-inner" d="M 1140 26 L 1220 26 L 1250 56 L 1250 128 L 1220 158 L 1140 158 L 1110 128 L 1110 56 Z" />
+                  <path class="tron-seg tron-seg-hot" d="M 1140 26 L 1220 26 L 1250 56 L 1250 128 L 1220 158 L 1140 158 L 1110 128 L 1110 56 Z" />
+                </g>
+                <!-- N -->
+                <g style="--d: 0.54s" transform="translate(-114 0)">
+                  <path class="tron-seg tron-seg-outer" d="M 1292 158 L 1292 26 L 1362 158 L 1362 26" />
+                  <path class="tron-seg tron-seg-inner" d="M 1292 158 L 1292 26 L 1362 158 L 1362 26" />
+                  <path class="tron-seg tron-seg-hot" d="M 1292 158 L 1292 26 L 1362 158 L 1362 26" />
+                </g>
+              </g>
+            </svg>
+          </div>
+          <div class="pause-menu-options">
           <div id="resume-btn" class="menu-button click-through">Resume</div>
           <div class="pause-divider"></div>
           <div class="quality-selector">
@@ -682,6 +907,66 @@
         </div>
       </div>
       <div id="pause-copyright">© 2025 Jakob Kunz</div>
+    </div>
+    <div id="load-logo" aria-hidden="true">
+      <svg viewBox="0 -22 1390 228" role="presentation">
+        <g class="logo-pulse" transform="translate(36 0)">
+          <!-- C -->
+          <g style="--d: 0.06s" transform="translate(0 0)">
+            <path class="tron-seg tron-seg-outer" d="M 134 26 L 58 26 L 28 56 L 28 128 L 58 158 L 134 158" />
+            <path class="tron-seg tron-seg-inner" d="M 134 26 L 58 26 L 28 56 L 28 128 L 58 158 L 134 158" />
+            <path class="tron-seg tron-seg-hot" d="M 134 26 L 58 26 L 28 56 L 28 128 L 58 158 L 134 158" />
+          </g>
+          <!-- Y -->
+          <g style="--d: 0.12s" transform="translate(-22 0)">
+            <path class="tron-seg tron-seg-outer" d="M 178 26 L 226 82 L 274 26 M 226 82 L 226 158" />
+            <path class="tron-seg tron-seg-inner" d="M 178 26 L 226 82 L 274 26 M 226 82 L 226 158" />
+            <path class="tron-seg tron-seg-hot" d="M 178 26 L 226 82 L 274 26 M 226 82 L 226 158" />
+          </g>
+          <!-- B -->
+          <g style="--d: 0.18s" transform="translate(-48 0)">
+            <path class="tron-seg tron-seg-outer" d="M 324 26 L 324 158 M 324 26 L 394 26 L 420 52 L 420 78 L 394 92 L 324 92 M 394 92 L 422 118 L 422 158 L 324 158" />
+            <path class="tron-seg tron-seg-inner" d="M 324 26 L 324 158 M 324 26 L 394 26 L 420 52 L 420 78 L 394 92 L 324 92 M 394 92 L 422 118 L 422 158 L 324 158" />
+            <path class="tron-seg tron-seg-hot" d="M 324 26 L 324 158 M 324 26 L 394 26 L 420 52 L 420 78 L 394 92 L 324 92 M 394 92 L 422 118 L 422 158 L 324 158" />
+          </g>
+          <!-- E -->
+          <g style="--d: 0.24s" transform="translate(-62 0)">
+            <path class="tron-seg tron-seg-outer" d="M 476 26 L 570 26 M 476 26 L 476 158 L 570 158 M 476 92 L 550 92" />
+            <path class="tron-seg tron-seg-inner" d="M 476 26 L 570 26 M 476 26 L 476 158 L 570 158 M 476 92 L 550 92" />
+            <path class="tron-seg tron-seg-hot" d="M 476 26 L 570 26 M 476 26 L 476 158 L 570 158 M 476 92 L 550 92" />
+          </g>
+          <!-- R -->
+          <g style="--d: 0.3s" transform="translate(-74 0)">
+            <path class="tron-seg tron-seg-outer" d="M 624 158 L 624 26 L 694 26 L 722 54 L 722 80 L 694 108 L 624 108 M 694 108 L 730 158" />
+            <path class="tron-seg tron-seg-inner" d="M 624 158 L 624 26 L 694 26 L 722 54 L 722 80 L 694 108 L 624 108 M 694 108 L 730 158" />
+            <path class="tron-seg tron-seg-hot" d="M 624 158 L 624 26 L 694 26 L 722 54 L 722 80 L 694 108 L 624 108 M 694 108 L 730 158" />
+          </g>
+          <!-- T -->
+          <g style="--d: 0.36s" transform="translate(-118 0)">
+            <path class="tron-seg tron-seg-outer" d="M 784 26 L 938 26 M 865 26 L 865 158" />
+            <path class="tron-seg tron-seg-inner" d="M 784 26 L 938 26 M 865 26 L 865 158" />
+            <path class="tron-seg tron-seg-hot" d="M 784 26 L 938 26 M 865 26 L 865 158" />
+          </g>
+          <!-- R -->
+          <g style="--d: 0.42s" transform="translate(-134 0)">
+            <path class="tron-seg tron-seg-outer" d="M 980 158 L 980 26 L 1050 26 L 1078 54 L 1078 80 L 1050 108 L 980 108 M 1050 108 L 1088 158" />
+            <path class="tron-seg tron-seg-inner" d="M 980 158 L 980 26 L 1050 26 L 1078 54 L 1078 80 L 1050 108 L 980 108 M 1050 108 L 1088 158" />
+            <path class="tron-seg tron-seg-hot" d="M 980 158 L 980 26 L 1050 26 L 1078 54 L 1078 80 L 1050 108 L 980 108 M 1050 108 L 1088 158" />
+          </g>
+          <!-- O -->
+          <g style="--d: 0.48s" transform="translate(-118 0)">
+            <path class="tron-seg tron-seg-outer" d="M 1140 26 L 1220 26 L 1250 56 L 1250 128 L 1220 158 L 1140 158 L 1110 128 L 1110 56 Z" />
+            <path class="tron-seg tron-seg-inner" d="M 1140 26 L 1220 26 L 1250 56 L 1250 128 L 1220 158 L 1140 158 L 1110 128 L 1110 56 Z" />
+            <path class="tron-seg tron-seg-hot" d="M 1140 26 L 1220 26 L 1250 56 L 1250 128 L 1220 158 L 1140 158 L 1110 128 L 1110 56 Z" />
+          </g>
+          <!-- N -->
+          <g style="--d: 0.54s" transform="translate(-114 0)">
+            <path class="tron-seg tron-seg-outer" d="M 1292 158 L 1292 26 L 1362 158 L 1362 26" />
+            <path class="tron-seg tron-seg-inner" d="M 1292 158 L 1292 26 L 1362 158 L 1362 26" />
+            <path class="tron-seg tron-seg-hot" d="M 1292 158 L 1292 26 L 1362 158 L 1362 26" />
+          </g>
+        </g>
+      </svg>
     </div>
     <div id="signpost-message" class="message-box"></div>
     <div id="tutorial-text" class="message-box"></div>

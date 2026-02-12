@@ -113,6 +113,7 @@ export class Game {
   private tutorialText: HTMLElement;
   private deathFadeOverlay: HTMLElement;
   private signpostMessage: HTMLElement;
+  private loadLogo: HTMLElement | null = null;
   private pauseHint: HTMLElement;
   private pauseOverlay: HTMLElement;
   private qualityBtns: NodeListOf<HTMLElement>;
@@ -135,6 +136,11 @@ export class Game {
   private hasShownLevel1DoubleJumpTutorialText = false; // Track if Level 1 "Double jump!" prompt has ever appeared
   private tutorialDismissTimeout: ReturnType<typeof setTimeout> | null = null; // Track pending dismiss timeout
   private tutorialDismissCallback: (() => void) | null = null; // Callback after tutorial toast fully dismisses
+  private startupLogoDismissTimeout: ReturnType<typeof setTimeout> | null = null;
+  private readonly STARTUP_LOGO_UNDRAW_MS = 360;
+  private readonly STARTUP_LOGO_UNDRAW_DELAY_SCALE = 0.42;
+  private readonly STARTUP_LOGO_FADE_MS = 480;
+  private hasDismissedStartupLogo = false;
   private running = false;
   private wasLeftMouseDown = false; // Track previous frame state for grapple
   private readonly LEVEL_STREAM_BUDGET_MS = 2.0; // Per-simulation-tick level streaming budget
@@ -153,6 +159,7 @@ export class Game {
   private readonly SLOWDOWN_RECHARGE_THRESHOLD = 0.35; // Must recharge to 25% before using again after depletion
   private slowdownCapacity = 2.5; // Current slowdown capacity (starts full)
   private slowdownExhausted = false; // True when capacity hit 0, must recharge to threshold before use
+  private freeFlyEnabled = false; // Debug no-clip flight mode
 
   // Fixed simulation timing (decoupled from render frame rate)
   private readonly FIXED_STEP = 1 / 60;
@@ -391,6 +398,7 @@ export class Game {
     this.tutorialText = null!;
     this.deathFadeOverlay = null!;
     this.signpostMessage = null!;
+    this.loadLogo = null;
     this.pauseHint = null!;
     this.pauseOverlay = null!;
     this.qualityBtns = null!;
@@ -440,6 +448,14 @@ export class Game {
     this.tutorialText = document.getElementById('tutorial-text')!;
     this.deathFadeOverlay = document.getElementById('death-fade-overlay')!;
     this.signpostMessage = document.getElementById('signpost-message')!;
+    this.loadLogo = document.getElementById('load-logo');
+    if (this.loadLogo) {
+      window.requestAnimationFrame(() => {
+        if (this.loadLogo) {
+          this.loadLogo.style.setProperty('--logo-backdrop-scale-y', '1');
+        }
+      });
+    }
     this.pauseHint = document.getElementById('pause-hint')!;
     this.pauseOverlay = document.getElementById('pause-overlay')!;
     this.qualityBtns = document.querySelectorAll('.quality-btn') as NodeListOf<HTMLElement>;
@@ -1011,6 +1027,13 @@ export class Game {
    * Setup pause menu event listeners
    */
   private setupPauseMenu(): void {
+    const resumeBtn = document.getElementById('resume-btn');
+    resumeBtn?.addEventListener('click', () => {
+      if (!this.isPaused) return;
+      this.input.requestPointerLock();
+      this.resumeGame();
+    });
+
     // Resume on canvas click (click passes through overlay to canvas)
     // This works even if pointer lock fails due to browser's ESC cooldown
     this.renderer.domElement.addEventListener('click', () => {
@@ -1146,6 +1169,11 @@ export class Game {
     // Cycle resolution with R key
     if (this.input.wasKeyJustPressed('KeyR')) {
       this.cycleResolution();
+    }
+
+    // Toggle no-clip free-fly mode with V
+    if (this.input.wasKeyJustPressed('KeyV')) {
+      this.toggleFreeFlyMode();
     }
 
     // Debug toggles (only when perf stats visible)
@@ -1297,13 +1325,15 @@ export class Game {
                        this.input.isKeyDown('KeyD');
       if (isMoving) {
         this.hasPlayerMoved = true;
+        this.dismissStartupLogo();
         // Turn green, then fade out
         this.completeTutorial();
       }
     }
 
     // Handle slowdown (Shift key) with capacity system
-    const wantsSlowdown = this.input.isKeyDown('ShiftLeft') || this.input.isKeyDown('ShiftRight');
+    const wantsSlowdown = !this.freeFlyEnabled &&
+      (this.input.isKeyDown('ShiftLeft') || this.input.isKeyDown('ShiftRight'));
     
     // Can only use slowdown if we have capacity AND not exhausted (or recharged past threshold)
     const canUseSlowdown = this.slowdownCapacity > 0 && !this.slowdownExhausted;
@@ -1559,7 +1589,10 @@ export class Game {
     t0 = performance.now();
     const isGrappling = this.grappleSystem.isActive();
 
-    if (isGrappling) {
+    if (this.freeFlyEnabled) {
+      // Free-fly mode bypasses collision/gravity and character controller.
+      this.player.updateFreeFly(dt, timeScale);
+    } else if (isGrappling) {
       // GRAPPLING: Use pendulum physics
       const playerPos = this.player.position;
       const playerSwingVelocity = this.player.getSwingVelocity();
@@ -1588,8 +1621,12 @@ export class Game {
       this.player.update(dt, timeScale);
     }
 
-    // Check death plane (fade out / respawn)
-    this.checkDeathPlane(dt);
+    // Check death plane (fade out / respawn) unless free-fly is active.
+    if (this.freeFlyEnabled) {
+      this.deathFadeOverlay.style.opacity = '0';
+    } else {
+      this.checkDeathPlane(dt);
+    }
     const playerMs = performance.now() - t0;
     this.simBreakdown.player += playerMs;
     stepCategorizedMs += playerMs;
@@ -1649,6 +1686,15 @@ export class Game {
     const isLeftMouseDown = this.input.isLeftMouseDown();
     const rangeMultiplier = this.isSlowdown ? this.SLOWDOWN_RANGE_MULTIPLIER : 1.0;
 
+    if (this.freeFlyEnabled) {
+      if (this.grappleSystem.isActive()) {
+        this.player.stopSwinging();
+        this.grappleSystem.release();
+      }
+      this.wasLeftMouseDown = isLeftMouseDown;
+      return;
+    }
+
     if (!this.isGrappleUnlocked) {
       this.wasLeftMouseDown = isLeftMouseDown;
       return;
@@ -1681,6 +1727,28 @@ export class Game {
     }
     
     this.wasLeftMouseDown = isLeftMouseDown;
+  }
+
+  private toggleFreeFlyMode(): void {
+    this.freeFlyEnabled = !this.freeFlyEnabled;
+
+    // Ensure grapple state cannot fight free-fly movement.
+    if (this.freeFlyEnabled && this.grappleSystem.isActive()) {
+      this.player.stopSwinging();
+      this.grappleSystem.release();
+    }
+
+    if (this.freeFlyEnabled) {
+      this.deathFadeInProgress = false;
+      this.deathFadeInAlpha = 0;
+      this.deathFadeOverlay.style.opacity = '0';
+    }
+
+    // Keep input/UI state coherent when toggling.
+    this.wasLeftMouseDown = false;
+    this.isSlowdown = false;
+    this.slowdownOverlay.classList.remove('active');
+    this.input.setSensitivityMultiplier(1.0);
   }
 
   private checkGrappleGunPickup(dt: number): void {
@@ -1761,10 +1829,23 @@ export class Game {
     }
 
     const playerY = this.player.position.y;
-    const { fadeStartY, fadeEndY, respawnLevelId, respawnPosition, respawnYaw } = deathPlane;
+    const { fadeStartY, fadeEndY, respawnLevelId, respawnLocalPosition, respawnYaw } = deathPlane;
 
     // Check if player has hit the death threshold
     if (playerY <= fadeEndY) {
+      const respawnLevel = this.levelManager.getLevel(respawnLevelId);
+      if (!respawnLevel) {
+        console.warn(`Respawn level ${respawnLevelId} not found`);
+        this.deathFadeOverlay.style.opacity = '0';
+        return false;
+      }
+
+      const respawnPosition = {
+        x: respawnLevel.origin.x + respawnLocalPosition.x,
+        y: respawnLevel.origin.y + respawnLocalPosition.y,
+        z: respawnLevel.origin.z + respawnLocalPosition.z,
+      };
+
       // Respawn player
       this.player.respawnAt(respawnPosition, respawnYaw);
       
@@ -1774,6 +1855,7 @@ export class Game {
         // Ensure the respawn level and its neighbors are loaded
         this.levelManager.ensureAdjacentLevelsLoaded(respawnLevelId);
         this.levelManager.processPendingLevelChanges();
+        this.rebaseWorldToLevel(respawnLevelId);
       }
       
       // Release grapple if active
@@ -1865,6 +1947,7 @@ export class Game {
           // Load adjacent levels - process immediately since we're after world.step()
           this.levelManager.ensureAdjacentLevelsLoaded(newLevelId);
           this.levelManager.processPendingLevelChanges();
+          this.rebaseWorldToLevel(newLevelId);
 
         }
 
@@ -1939,6 +2022,22 @@ export class Game {
       this.showTutorial('Double jump!');
       this.dismissSignpost(); // Only one message at a time
     }
+  }
+
+  /**
+   * Rebase world coordinates so the target level origin is centered near (0,0,0).
+   * Called on cross-level transitions to keep float precision stable.
+   */
+  private rebaseWorldToLevel(levelId: number): void {
+    const level = this.levelManager.getLevel(levelId);
+    if (!level) return;
+
+    const offset = level.origin.clone().multiplyScalar(-1);
+    if (offset.lengthSq() < 0.000001) return;
+
+    this.levelManager.rebaseWorld(offset);
+    this.player.applyWorldOffset(offset);
+    this.grappleSystem.applyWorldOffset(offset);
   }
 
   /**
@@ -2105,6 +2204,92 @@ export class Game {
     }, options?.delayMs ?? 1200);
   }
 
+  /**
+   * Fade out and remove startup logo so it no longer animates/renders.
+   */
+  private dismissStartupLogo(): void {
+    if (this.hasDismissedStartupLogo) {
+      return;
+    }
+    this.hasDismissedStartupLogo = true;
+    if (!this.loadLogo) {
+      return;
+    }
+    const computed = window.getComputedStyle(this.loadLogo);
+    const currentOpacity = computed.opacity;
+    const currentFilter = computed.filter === 'none' ? 'blur(0px)' : computed.filter;
+    const parseCssTimeMs = (value: string): number => {
+      const trimmed = value.trim();
+      if (!trimmed) return 0;
+      if (trimmed.endsWith('ms')) return Number.parseFloat(trimmed) || 0;
+      if (trimmed.endsWith('s')) return (Number.parseFloat(trimmed) || 0) * 1000;
+      return Number.parseFloat(trimmed) || 0;
+    };
+    const logoSegments = Array.from(this.loadLogo.querySelectorAll<SVGPathElement>('.tron-seg'));
+    const undrawSegments: Array<{ segment: SVGPathElement; undrawDelayMs: number }> = [];
+    let maxUndrawDelayMs = 0;
+
+    // Freeze current visual state, then transition to hidden on next frame.
+    this.loadLogo.style.animation = 'none';
+    this.loadLogo.style.opacity = currentOpacity;
+    this.loadLogo.style.filter = currentFilter;
+
+    for (const segment of logoSegments) {
+      const segmentComputed = window.getComputedStyle(segment);
+      const rawLetterDelay = (segment.parentElement as HTMLElement | null)?.style.getPropertyValue('--d') ?? '';
+      const letterDelayMs = parseCssTimeMs(rawLetterDelay);
+      const undrawDelayMs = letterDelayMs * this.STARTUP_LOGO_UNDRAW_DELAY_SCALE;
+      maxUndrawDelayMs = Math.max(maxUndrawDelayMs, undrawDelayMs);
+      const currentDashOffset = Number.parseFloat(segmentComputed.strokeDashoffset);
+      const safeDashOffset = Number.isFinite(currentDashOffset) ? currentDashOffset : 0;
+
+      segment.style.animation = 'none';
+      segment.style.transition = 'none';
+      segment.style.strokeDashoffset = safeDashOffset.toString();
+      undrawSegments.push({ segment, undrawDelayMs });
+    }
+
+    const pulseGroup = this.loadLogo.querySelector<HTMLElement>('.logo-pulse');
+    if (pulseGroup) {
+      pulseGroup.style.animation = 'none';
+    }
+
+    // Force style flush so the following frame animates instead of snapping.
+    void this.loadLogo.offsetWidth;
+
+    this.loadLogo.classList.add('dismissed');
+    window.requestAnimationFrame(() => {
+      if (!this.loadLogo) {
+        return;
+      }
+      this.loadLogo.style.setProperty('--logo-backdrop-scale-y', '0');
+      for (const { segment, undrawDelayMs } of undrawSegments) {
+        segment.style.animation =
+          `logo-undraw ${this.STARTUP_LOGO_UNDRAW_MS}ms cubic-bezier(0.33, 1, 0.68, 1) ${undrawDelayMs.toFixed(0)}ms forwards`;
+      }
+    });
+
+    if (this.startupLogoDismissTimeout) {
+      clearTimeout(this.startupLogoDismissTimeout);
+    }
+    const fadeDelayMs = this.STARTUP_LOGO_UNDRAW_MS + maxUndrawDelayMs + 40;
+    this.startupLogoDismissTimeout = setTimeout(() => {
+      if (!this.loadLogo) {
+        this.startupLogoDismissTimeout = null;
+        return;
+      }
+      this.loadLogo.style.opacity = '0';
+      this.loadLogo.style.filter = 'blur(3px)';
+      this.startupLogoDismissTimeout = setTimeout(() => {
+        if (this.loadLogo) {
+          this.loadLogo.remove();
+          this.loadLogo = null;
+        }
+        this.startupLogoDismissTimeout = null;
+      }, this.STARTUP_LOGO_FADE_MS + 120);
+    }, fadeDelayMs);
+  }
+
   private updateHUD(): void {
     // Debug overlay - hidden by default, toggle with P
     if (this.showPerfStats) {
@@ -2181,11 +2366,11 @@ export class Game {
           simTotalMs += this.simBreakdownDisplay[meta.key];
         }
 
-        lines.push(`P to hide debug | ${statsFreezeHint} | L: AA | R: Res`);
+        lines.push(`P to hide debug | ${statsFreezeHint} | L: AA | R: Res | V: Fly ${toggleStatus(this.freeFlyEnabled)}`);
         lines.push('');
         lines.push(`FPS: ${this.fps} | Cap: ${frameRateLabel} | Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)}) | Quality: ${qualityLabel} | Res: ${resScale}`);
         lines.push(`Velocity: (${fmt(vel.x, 2)}, ${fmt(vel.y, 2)}, ${fmt(vel.z, 2)}) | Speed: ${speed}`);
-        lines.push(`Current Level: ${this.player.currentLevelId} | Grapple: ${grappleStatus}`);
+        lines.push(`Current Level: ${this.player.currentLevelId} | Grapple: ${grappleStatus} | Fly: ${this.freeFlyEnabled ? 'ON' : 'OFF'}`);
         lines.push(`Loaded Levels: [${loadedLevels}]`);
         if (level0Line) {
           lines.push(level0Line);

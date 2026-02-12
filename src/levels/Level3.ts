@@ -7,7 +7,7 @@ import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { PerspectiveLineMaterial } from '../rendering/PerspectiveLineMaterial';
-import { PLAYER_HEIGHT, LEVEL_SPACING } from '../types';
+import { PLAYER_HEIGHT } from '../types';
 
 /**
  * Level 3 - Grapple Tutorial
@@ -18,7 +18,6 @@ import { PLAYER_HEIGHT, LEVEL_SPACING } from '../types';
 export class Level3 extends LevelChunk {
   private lineMaterials: LineMaterial[] = [];
   private debrisObjects: THREE.Object3D[] = []; // Track debris separately for toggle
-  private debrisVisible = true; // Track debris visibility state for toggle
   
   // Tutorial trigger - Z position (in local coords) where slowdown tutorial shows
   private readonly SLOWDOWN_TUTORIAL_Z = 0; // Halfway point
@@ -54,24 +53,8 @@ export class Level3 extends LevelChunk {
    * Toggle visibility of floor debris (for performance debugging)
    */
   setDebrisVisible(visible: boolean): void {
-    this.debrisVisible = visible;
     for (const obj of this.debrisObjects) {
       obj.visible = visible;
-    }
-  }
-
-  /**
-   * Override to respect debris visibility toggle during level culling
-   */
-  setObjectsVisible(visible: boolean): void {
-    if (!this.beginObjectsVisibilityUpdate(visible)) return;
-    for (const obj of this.objects) {
-      // If this is a debris object and debris is hidden, keep it hidden
-      if (this.debrisObjects.includes(obj)) {
-        obj.visible = visible && this.debrisVisible;
-      } else {
-        obj.visible = visible;
-      }
     }
   }
 
@@ -125,14 +108,12 @@ export class Level3 extends LevelChunk {
 
     // Configure death plane - player respawns at end of Level 2 (in front of exit portal to L3)
     // Level 2's exit portal is at local Z = -45 (facing +Z), so respawn at Z = -30 looking at it
-    // Level 2's origin is at (2 * LEVEL_SPACING, 0, 0) = (2000, 0, 0)
-    const level2OriginX = 2 * LEVEL_SPACING;
     this.deathPlane = {
       fadeStartY: -10,  // Start fading when player falls 10 units below floor
       fadeEndY: -45,    // Teleport at 45 units down (just above pit bottom at -50)
       respawnLevelId: 2,  // Respawn in Level 2
-      respawnPosition: {
-        x: level2OriginX,          // Level 2's X origin
+      respawnLocalPosition: {
+        x: 0,
         y: PLAYER_HEIGHT,          // Standing height
         z: -30,                    // In front of L2's exit portal (at local Z = -45), 15 units away
       },
@@ -163,8 +144,7 @@ export class Level3 extends LevelChunk {
           portalBackFaceNormal: new THREE.Vector3(0, 0, 1),
         }
       );
-      scene.add(startPlatform.mesh);
-      this.objects.push(startPlatform.mesh);
+            this.addObject(scene, startPlatform.mesh);
       if (startPlatform.body) this.bodies.push(startPlatform.body);
       if (startPlatform.lineMaterials) this.lineMaterials.push(...startPlatform.lineMaterials);
 
@@ -206,8 +186,7 @@ export class Level3 extends LevelChunk {
           world,
         }
       );
-      scene.add(endPlatform.mesh);
-      this.objects.push(endPlatform.mesh);
+            this.addObject(scene, endPlatform.mesh);
       if (endPlatform.body) this.bodies.push(endPlatform.body);
       if (endPlatform.lineMaterials) this.lineMaterials.push(...endPlatform.lineMaterials);
 
@@ -221,8 +200,7 @@ export class Level3 extends LevelChunk {
           world,
         }
       );
-      scene.add(victoryPillar.mesh);
-      this.objects.push(victoryPillar.mesh);
+            this.addObject(scene, victoryPillar.mesh);
       if (victoryPillar.body) this.bodies.push(victoryPillar.body);
       if (victoryPillar.lineMaterials) this.lineMaterials.push(...victoryPillar.lineMaterials);
 
@@ -250,8 +228,7 @@ export class Level3 extends LevelChunk {
     const leftWall = new THREE.Mesh(leftWallGeo, wallMat);
     leftWall.position.set(this.origin.x - width / 2, this.origin.y + (ceilingHeight - depth) / 2, this.origin.z);
     leftWall.userData.noGrapple = true;
-    scene.add(leftWall);
-    this.objects.push(leftWall);
+        this.addObject(scene, leftWall);
 
     const leftWallBody = RAPIER.RigidBodyDesc.fixed()
       .setTranslation(this.origin.x - width / 2, this.origin.y + (ceilingHeight - depth) / 2, this.origin.z);
@@ -264,8 +241,7 @@ export class Level3 extends LevelChunk {
     const rightWall = new THREE.Mesh(rightWallGeo, wallMat);
     rightWall.position.set(this.origin.x + width / 2, this.origin.y + (ceilingHeight - depth) / 2, this.origin.z);
     rightWall.userData.noGrapple = true;
-    scene.add(rightWall);
-    this.objects.push(rightWall);
+        this.addObject(scene, rightWall);
 
     const rightWallBody = RAPIER.RigidBodyDesc.fixed()
       .setTranslation(this.origin.x + width / 2, this.origin.y + (ceilingHeight - depth) / 2, this.origin.z);
@@ -278,8 +254,7 @@ export class Level3 extends LevelChunk {
     const frontWall = new THREE.Mesh(frontWallGeo, wallMat);
     frontWall.position.set(this.origin.x, this.origin.y + (ceilingHeight - depth) / 2, this.origin.z + length / 2);
     frontWall.userData.noGrapple = true;
-    scene.add(frontWall);
-    this.objects.push(frontWall);
+        this.addObject(scene, frontWall);
 
     const frontWallBody = RAPIER.RigidBodyDesc.fixed()
       .setTranslation(this.origin.x, this.origin.y + (ceilingHeight - depth) / 2, this.origin.z + length / 2);
@@ -292,8 +267,7 @@ export class Level3 extends LevelChunk {
     const backWall = new THREE.Mesh(backWallGeo, wallMat);
     backWall.position.set(this.origin.x, this.origin.y + (ceilingHeight - depth) / 2, this.origin.z - length / 2);
     backWall.userData.noGrapple = true;
-    scene.add(backWall);
-    this.objects.push(backWall);
+        this.addObject(scene, backWall);
 
     const backWallBody = RAPIER.RigidBodyDesc.fixed()
       .setTranslation(this.origin.x, this.origin.y + (ceilingHeight - depth) / 2, this.origin.z - length / 2);
@@ -340,8 +314,7 @@ export class Level3 extends LevelChunk {
     const ceilingEdges = new LineSegments2(ceilingGeo, ceilingMat);
     ceilingEdges.position.copy(this.origin);
     ceilingEdges.computeLineDistances();
-    scene.add(ceilingEdges);
-    this.objects.push(ceilingEdges);
+        this.addObject(scene, ceilingEdges);
     this.lineMaterials.push(ceilingMat);
 
     // === PIT BOTTOM EDGES (red) ===
@@ -368,8 +341,7 @@ export class Level3 extends LevelChunk {
     const pitEdges = new LineSegments2(pitGeo, pitMat);
     pitEdges.position.copy(this.origin);
     pitEdges.computeLineDistances();
-    scene.add(pitEdges);
-    this.objects.push(pitEdges);
+        this.addObject(scene, pitEdges);
     this.lineMaterials.push(pitMat);
 
     // === CORNER VERTICALS - Split into segments that fade from green to red ===
@@ -414,8 +386,7 @@ export class Level3 extends LevelChunk {
       const segmentLines = new LineSegments2(segmentGeo, segmentMat);
       segmentLines.position.copy(this.origin);
       segmentLines.computeLineDistances();
-      scene.add(segmentLines);
-      this.objects.push(segmentLines);
+            this.addObject(scene, segmentLines);
       this.lineMaterials.push(segmentMat);
     }
   }
@@ -450,8 +421,7 @@ export class Level3 extends LevelChunk {
           world,
         }
       );
-      scene.add(pillar.mesh);
-      this.objects.push(pillar.mesh);
+            this.addObject(scene, pillar.mesh);
       if (pillar.body) this.bodies.push(pillar.body);
       if (pillar.lineMaterials) this.lineMaterials.push(...pillar.lineMaterials);
     }
@@ -477,8 +447,7 @@ export class Level3 extends LevelChunk {
           world,
         }
       );
-      scene.add(smallPillar.mesh);
-      this.objects.push(smallPillar.mesh);
+            this.addObject(scene, smallPillar.mesh);
       if (smallPillar.body) this.bodies.push(smallPillar.body);
       if (smallPillar.lineMaterials) this.lineMaterials.push(...smallPillar.lineMaterials);
     }
@@ -516,8 +485,7 @@ export class Level3 extends LevelChunk {
           world,
         }
       );
-      scene.add(pillar.mesh);
-      this.objects.push(pillar.mesh);
+            this.addObject(scene, pillar.mesh);
       if (pillar.body) this.bodies.push(pillar.body);
       if (pillar.lineMaterials) this.lineMaterials.push(...pillar.lineMaterials);
     }
@@ -544,8 +512,7 @@ export class Level3 extends LevelChunk {
           world,
         }
       );
-      scene.add(smallPillar.mesh);
-      this.objects.push(smallPillar.mesh);
+            this.addObject(scene, smallPillar.mesh);
       if (smallPillar.body) this.bodies.push(smallPillar.body);
       if (smallPillar.lineMaterials) this.lineMaterials.push(...smallPillar.lineMaterials);
     }
@@ -571,8 +538,7 @@ export class Level3 extends LevelChunk {
           world,
         }
       );
-      scene.add(block.mesh);
-      this.objects.push(block.mesh);
+            this.addObject(scene, block.mesh);
       if (block.body) this.bodies.push(block.body);
       if (block.lineMaterials) this.lineMaterials.push(...block.lineMaterials);
     }
@@ -596,8 +562,7 @@ export class Level3 extends LevelChunk {
           world,
         }
       );
-      scene.add(block.mesh);
-      this.objects.push(block.mesh);
+            this.addObject(scene, block.mesh);
       if (block.body) this.bodies.push(block.body);
       if (block.lineMaterials) this.lineMaterials.push(...block.lineMaterials);
     }
@@ -627,8 +592,7 @@ export class Level3 extends LevelChunk {
           world,
         }
       );
-      scene.add(block.mesh);
-      this.objects.push(block.mesh);
+            this.addObject(scene, block.mesh);
       if (block.body) this.bodies.push(block.body);
       if (block.lineMaterials) this.lineMaterials.push(...block.lineMaterials);
     }
@@ -652,8 +616,7 @@ export class Level3 extends LevelChunk {
           world,
         }
       );
-      scene.add(block.mesh);
-      this.objects.push(block.mesh);
+            this.addObject(scene, block.mesh);
       if (block.body) this.bodies.push(block.body);
       if (block.lineMaterials) this.lineMaterials.push(...block.lineMaterials);
     }
@@ -675,8 +638,7 @@ export class Level3 extends LevelChunk {
     ceiling.rotation.x = Math.PI / 2;
     ceiling.position.set(this.origin.x, this.origin.y + height, this.origin.z);
     ceiling.userData.noGrapple = true; // Tag as non-grappable
-    scene.add(ceiling);
-    this.objects.push(ceiling);
+        this.addObject(scene, ceiling);
 
     // Add ceiling collision
     const ceilingBody = RAPIER.RigidBodyDesc.fixed()
@@ -1055,8 +1017,7 @@ export class Level3 extends LevelChunk {
           const material = new THREE.MeshBasicMaterial({ color: color.base });
           const mesh = new THREE.Mesh(mergedGeo, material);
           mesh.userData.noGrapple = true;
-          scene.add(mesh);
-          this.objects.push(mesh);
+                    this.addObject(scene, mesh);
           this.debrisObjects.push(mesh);
 
           for (const geo of meshGeometries[c]) geo.dispose();
@@ -1082,8 +1043,7 @@ export class Level3 extends LevelChunk {
           const edgeLines = new LineSegments2(lineGeo, edgeMat);
           edgeLines.computeLineDistances();
           edgeLines.userData.noGrapple = true;
-          scene.add(edgeLines);
-          this.objects.push(edgeLines);
+                    this.addObject(scene, edgeLines);
           this.debrisObjects.push(edgeLines);
           this.lineMaterials.push(edgeMat);
         }
@@ -1107,7 +1067,6 @@ export class Level3 extends LevelChunk {
     deathPlane.rotation.x = -Math.PI / 2;
     deathPlane.position.set(this.origin.x, this.origin.y - depth, this.origin.z);
     deathPlane.userData.noGrapple = true; // Tag as non-grappable
-    scene.add(deathPlane);
-    this.objects.push(deathPlane);
+        this.addObject(scene, deathPlane);
   }
 }

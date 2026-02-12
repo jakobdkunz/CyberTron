@@ -2228,4 +2228,46 @@ export class GrappleSystem {
   areParticlesEnabled(): boolean {
     return this.particlesEnabled;
   }
+
+  /**
+   * Shift grapple runtime state by a world offset for floating-origin rebasing.
+   */
+  applyWorldOffset(offset: THREE.Vector3): void {
+    if (this.target) {
+      for (const segment of this.target.segments) {
+        segment.start.add(offset);
+        segment.end.add(offset);
+      }
+      this.target.hitPoint.add(offset);
+    }
+
+    this.visualHandPos.add(offset);
+    this.visualTargetPos.add(offset);
+    this.lastVisualHandPos.add(offset);
+    this.lastCameraPos.add(offset);
+
+    if (this.retractPortalEntry) this.retractPortalEntry.add(offset);
+    if (this.retractPortalExit) this.retractPortalExit.add(offset);
+
+    if (this.energyPositions && this.energyParticles) {
+      for (let i = 0; i < this.energyPositions.length; i += 3) {
+        this.energyPositions[i] += offset.x;
+        this.energyPositions[i + 1] += offset.y;
+        this.energyPositions[i + 2] += offset.z;
+      }
+      this.energyParticles.geometry.attributes.position.needsUpdate = true;
+    }
+    for (const spawnPos of this.cableSparkSpawnPos) {
+      spawnPos.add(offset);
+    }
+
+    if (this.burstPositions && this.burstParticles) {
+      for (let i = 0; i < this.burstPositions.length; i += 3) {
+        this.burstPositions[i] += offset.x;
+        this.burstPositions[i + 1] += offset.y;
+        this.burstPositions[i + 2] += offset.z;
+      }
+      this.burstParticles.geometry.attributes.position.needsUpdate = true;
+    }
+  }
 }

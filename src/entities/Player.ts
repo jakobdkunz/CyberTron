@@ -26,6 +26,7 @@ const AIR_FRICTION = 0.5;           // Air friction (units/sec² equivalent)
 
 // Minimum speed threshold
 const SPEED_MIN = 0.1;              // Below this, velocity is zeroed (units/sec)
+const FREE_FLY_SPEED = 24.0;        // No-clip movement speed (units/sec)
 
 /**
  * Player - First-person character with physics and portal-compatible momentum
@@ -48,6 +49,10 @@ export class Player {
   
   // Frame movement (computed each frame for collision detection)
   private frameMovement = new THREE.Vector3();
+  // Free-fly movement scratch vectors
+  private freeFlyMove = new THREE.Vector3();
+  private freeFlyForward = new THREE.Vector3();
+  private freeFlyRight = new THREE.Vector3();
   
   // Swing velocity (separate system for grapple physics)
   private swingVelocity = new THREE.Vector3();      // units/sec during swing
@@ -560,6 +565,65 @@ export class Player {
   }
 
   /**
+   * No-clip free-fly mode. Ignores character collision and gravity.
+   * Controls: WASD move relative to view, E up, Q down.
+   */
+  updateFreeFly(dt: number, timeScale: number = 1.0): void {
+    // Store previous position for portal crossing detection
+    this.prevPosition.copy(this.camera.position);
+
+    // Keep camera orientation in sync with current mouse input before movement.
+    this.updateCameraFromBody();
+
+    // Smoothly correct roll toward 0 (Portal-style "landing on feet")
+    if (Math.abs(this.currentRoll) > 0.001) {
+      const correction = ROLL_CORRECTION_SPEED * dt;
+      if (Math.abs(this.currentRoll) < correction) {
+        this.currentRoll = 0;
+      } else {
+        this.currentRoll -= Math.sign(this.currentRoll) * correction;
+      }
+    }
+
+    // Build movement basis from current view direction.
+    this.freeFlyForward.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    this.freeFlyRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+    this.freeFlyMove.set(0, 0, 0);
+
+    if (this.input.isKeyDown('KeyW')) this.freeFlyMove.add(this.freeFlyForward);
+    if (this.input.isKeyDown('KeyS')) this.freeFlyMove.sub(this.freeFlyForward);
+    if (this.input.isKeyDown('KeyD')) this.freeFlyMove.add(this.freeFlyRight);
+    if (this.input.isKeyDown('KeyA')) this.freeFlyMove.sub(this.freeFlyRight);
+    if (this.input.isKeyDown('KeyE')) this.freeFlyMove.y += 1;
+    if (this.input.isKeyDown('KeyQ')) this.freeFlyMove.y -= 1;
+
+    if (this.freeFlyMove.lengthSq() > 0) {
+      this.freeFlyMove
+        .normalize()
+        .multiplyScalar(FREE_FLY_SPEED * dt * timeScale);
+    }
+
+    const newCamPos = this.camera.position.clone().add(this.freeFlyMove);
+    const bodyPos = {
+      x: newCamPos.x,
+      y: newCamPos.y - PLAYER_HEIGHT / 2,
+      z: newCamPos.z,
+    };
+
+    // Keep physics body synced to camera while bypassing collision response.
+    this.body.setNextKinematicTranslation(bodyPos);
+    this.body.setTranslation(bodyPos, true);
+
+    // Keep physics velocities inert while free-flying.
+    this.horizontalVelocity.set(0, 0, 0);
+    this.verticalVelocity = 0;
+    this.swingVelocity.set(0, 0, 0);
+    this.isGrounded = false;
+
+    this.updateCameraFromBody();
+  }
+
+  /**
    * Update while swinging on grapple - uses shape casting for collision
    * with pendulum physics applied via rope constraint
    * Note: ropeLength and anchorPoint are passed so we can check if rope is slack
@@ -881,5 +945,22 @@ export class Player {
     
     // Update previous position to prevent portal crossing detection
     this.prevPosition.copy(this.camera.position);
+  }
+
+  /**
+   * Shift player runtime state by a world offset for floating-origin rebasing.
+   */
+  applyWorldOffset(offset: THREE.Vector3): void {
+    const pos = this.body.translation();
+    const shifted = {
+      x: pos.x + offset.x,
+      y: pos.y + offset.y,
+      z: pos.z + offset.z,
+    };
+
+    this.body.setNextKinematicTranslation(shifted);
+    this.body.setTranslation(shifted, true);
+    this.camera.position.add(offset);
+    this.prevPosition.add(offset);
   }
 }

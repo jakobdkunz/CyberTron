@@ -39,6 +39,6 @@ export interface DeathPlaneConfig {
   fadeStartY: number;           // Y position where fade begins
   fadeEndY: number;             // Y position where teleport occurs (100% black)
   respawnLevelId: number;       // Level ID to respawn in (updates currentLevelId)
-  respawnPosition: { x: number; y: number; z: number };  // Position to teleport player to
+  respawnLocalPosition: { x: number; y: number; z: number };  // Local position within respawn level
   respawnYaw: number;           // Yaw rotation (radians) for player facing direction
 }

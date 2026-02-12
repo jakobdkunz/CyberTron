@@ -63,20 +63,6 @@ export class Level2 extends LevelChunk {
   }
 
   /**
-   * Keep hidden practice blocks hidden during level culling/visibility toggles.
-   */
-  setObjectsVisible(visible: boolean): void {
-    if (!this.beginObjectsVisibilityUpdate(visible)) return;
-    for (const obj of this.objects) {
-      if (this.portalPracticeBlocks.includes(obj)) {
-        obj.visible = visible && (this.grappleGunCollected || this.portalPracticeRevealActive);
-      } else {
-        obj.visible = visible;
-      }
-    }
-  }
-
-  /**
    * Update line material resolution (call on window resize)
    */
   onResize(width: number, height: number): void {
@@ -487,11 +473,11 @@ export class Level2 extends LevelChunk {
       obj.userData.noGrapple = true;
     });
 
-    scene.add(pickup);
+    this.attachToObjectsRoot(scene, pickup);
     this.grappleGun = pickup;
   }
 
-  private disposeGrappleGun(scene: THREE.Scene): void {
+  private disposeGrappleGun(_scene: THREE.Scene): void {
     if (!this.grappleGun) return;
 
     this.grappleGun.traverse(obj => {
@@ -504,7 +490,7 @@ export class Level2 extends LevelChunk {
       }
     });
 
-    scene.remove(this.grappleGun);
+    this.grappleGun.parent?.remove(this.grappleGun);
     this.grappleGun = null;
     this.grappleGunSpinPivot = null;
     this.grappleGunVolumeShells = [];
@@ -551,8 +537,7 @@ export class Level2 extends LevelChunk {
       );
       tronBlock.mesh.visible = this.grappleGunCollected;
       tronBlock.mesh.scale.setScalar(this.grappleGunCollected ? 1 : 0.001);
-      scene.add(tronBlock.mesh);
-      this.objects.push(tronBlock.mesh);
+            this.addObject(scene, tronBlock.mesh);
       this.portalPracticeBlocks.push(tronBlock.mesh);
       this.portalPracticeBaseY.push(tronBlock.mesh.position.y);
       this.portalPracticeHiddenY.push(tronBlock.mesh.position.y - 2.2);
@@ -669,8 +654,7 @@ export class Level2 extends LevelChunk {
     const lines = new LineSegments2(lineGeo, lineMat);
     lines.position.copy(this.origin);
     lines.computeLineDistances();
-    scene.add(lines);
-    this.objects.push(lines);
+        this.addObject(scene, lines);
     this.lineMaterials.push(lineMat);
   }
 
@@ -695,8 +679,7 @@ export class Level2 extends LevelChunk {
     const ceiling = new THREE.Mesh(ceilingGeo, ceilingMat);
     ceiling.rotation.x = Math.PI / 2;
     ceiling.position.set(this.origin.x, this.origin.y + height, this.origin.z);
-    scene.add(ceiling);
-    this.objects.push(ceiling);
+        this.addObject(scene, ceiling);
 
     // Grid lines
     const gridPositions: number[] = [];
@@ -735,8 +718,7 @@ export class Level2 extends LevelChunk {
     const grid = new LineSegments2(gridGeo, gridMat);
     grid.position.copy(this.origin);
     grid.computeLineDistances();
-    scene.add(grid);
-    this.objects.push(grid);
+        this.addObject(scene, grid);
     this.lineMaterials.push(gridMat);
 
     const ceilingBodyDesc = RAPIER.RigidBodyDesc.fixed()
@@ -788,8 +770,7 @@ export class Level2 extends LevelChunk {
           world,
         }
       );
-      scene.add(leftBlock.mesh);
-      this.objects.push(leftBlock.mesh);
+            this.addObject(scene, leftBlock.mesh);
       if (leftBlock.body) this.bodies.push(leftBlock.body);
       if (leftBlock.lineMaterials) this.lineMaterials.push(...leftBlock.lineMaterials);
 
@@ -804,8 +785,7 @@ export class Level2 extends LevelChunk {
           world,
         }
       );
-      scene.add(rightBlock.mesh);
-      this.objects.push(rightBlock.mesh);
+            this.addObject(scene, rightBlock.mesh);
       if (rightBlock.body) this.bodies.push(rightBlock.body);
       if (rightBlock.lineMaterials) this.lineMaterials.push(...rightBlock.lineMaterials);
     }
@@ -818,8 +798,7 @@ export class Level2 extends LevelChunk {
     const leftWallGeo = new THREE.BoxGeometry(wallThickness, roomHeight, roomDepth);
     const leftWallMesh = new THREE.Mesh(leftWallGeo, wallMat);
     leftWallMesh.position.set(this.origin.x - roomWidth / 2, this.origin.y + roomHeight / 2, this.origin.z);
-    scene.add(leftWallMesh);
-    this.objects.push(leftWallMesh);
+        this.addObject(scene, leftWallMesh);
 
     // Left wall - collision
     const leftWallBody = RAPIER.RigidBodyDesc.fixed()
@@ -832,8 +811,7 @@ export class Level2 extends LevelChunk {
     const rightWallGeo = new THREE.BoxGeometry(wallThickness, roomHeight, roomDepth);
     const rightWallMesh = new THREE.Mesh(rightWallGeo, wallMat);
     rightWallMesh.position.set(this.origin.x + roomWidth / 2, this.origin.y + roomHeight / 2, this.origin.z);
-    scene.add(rightWallMesh);
-    this.objects.push(rightWallMesh);
+        this.addObject(scene, rightWallMesh);
 
     // Right wall - collision
     const rightWallBody = RAPIER.RigidBodyDesc.fixed()
@@ -846,8 +824,7 @@ export class Level2 extends LevelChunk {
     const frontWallGeo = new THREE.BoxGeometry(roomWidth, roomHeight, wallThickness);
     const frontWallMesh = new THREE.Mesh(frontWallGeo, wallMat);
     frontWallMesh.position.set(this.origin.x, this.origin.y + roomHeight / 2, this.origin.z + roomDepth / 2);
-    scene.add(frontWallMesh);
-    this.objects.push(frontWallMesh);
+        this.addObject(scene, frontWallMesh);
 
     // Front wall - collision
     const frontWallBody = RAPIER.RigidBodyDesc.fixed()
@@ -916,8 +893,7 @@ export class Level2 extends LevelChunk {
     const edges = new LineSegments2(edgeGeo, edgeMat);
     edges.position.copy(this.origin);
     edges.computeLineDistances();
-    scene.add(edges);
-    this.objects.push(edges);
+        this.addObject(scene, edges);
     this.lineMaterials.push(edgeMat);
   }
 
@@ -940,8 +916,7 @@ export class Level2 extends LevelChunk {
     const backMat = new THREE.MeshBasicMaterial({ color: baseColor });
     const backWall = new THREE.Mesh(backGeo, backMat);
     backWall.position.set(this.origin.x, this.origin.y + roomHeight / 2, this.origin.z + backZ);
-    scene.add(backWall);
-    this.objects.push(backWall);
+        this.addObject(scene, backWall);
 
     // Physics
     const bodyDesc = RAPIER.RigidBodyDesc.fixed()
@@ -976,8 +951,7 @@ export class Level2 extends LevelChunk {
     const accents = new LineSegments2(accentGeo, accentMat);
     accents.position.copy(this.origin);
     accents.computeLineDistances();
-    scene.add(accents);
-    this.objects.push(accents);
+        this.addObject(scene, accents);
     this.lineMaterials.push(accentMat);
   }
 
@@ -1007,8 +981,7 @@ export class Level2 extends LevelChunk {
         portalBackFaceNormal: new THREE.Vector3(0, 0, 1),
       }
     );
-    scene.add(centerBlock.mesh);
-    this.objects.push(centerBlock.mesh);
+        this.addObject(scene, centerBlock.mesh);
     if (centerBlock.body) this.bodies.push(centerBlock.body);
     if (centerBlock.lineMaterials) this.lineMaterials.push(...centerBlock.lineMaterials);
 

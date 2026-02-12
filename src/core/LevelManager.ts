@@ -357,6 +357,18 @@ export class LevelManager {
   }
 
   /**
+   * Shift all registered levels by a world offset.
+   * Includes unloaded levels (origin only) and loaded levels (runtime scene/physics state).
+   */
+  rebaseWorld(offset: THREE.Vector3): void {
+    if (offset.lengthSq() <= LevelManager.SCALE_EPSILON) return;
+
+    for (const level of this.levels.values()) {
+      level.applyWorldOffset(offset);
+    }
+  }
+
+  /**
    * Get a level by ID (for special level interactions)
    */
   getLevel<T extends LevelChunk>(levelId: number): T | undefined {
