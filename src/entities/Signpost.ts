@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { bindLineMaterialToRenderContext } from '../rendering/LineRenderContext';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 
@@ -232,9 +233,9 @@ export class Signpost {
   /**
    * Update line material resolution on window resize
    */
-  onResize(width: number, height: number): void {
+  onResize(_width: number, _height: number): void {
     for (const mat of this.lineMaterials) {
-      mat.resolution.set(width, height);
+      bindLineMaterialToRenderContext(mat);
     }
   }
   
@@ -242,13 +243,8 @@ export class Signpost {
    * Set minPixelWidthScale for all PerspectiveLineMaterials
    * Used during portal rendering to scale line thickness appropriately
    */
-  setMinPixelWidthScale(scale: number): void {
-    for (const mat of this.lineMaterials) {
-      // Check if this is a PerspectiveLineMaterial with the scale uniform
-      if ('minPixelWidthScale' in mat) {
-        (mat as { minPixelWidthScale: number }).minPixelWidthScale = scale;
-      }
-    }
+  setMinPixelWidthScale(_scale: number): void {
+    // Perspective line materials share this value through LineRenderContext.
   }
   
   /**

@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import {
+  setSharedLineResolution,
+  setSharedMinPixelWidthScale,
+} from '../rendering/LineRenderContext';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { LevelChunk } from '../levels/LevelChunk';
 import { Level0 } from '../levels/Level0';
@@ -428,12 +432,7 @@ export class LevelManager {
     // Store for newly loaded levels
     this.currentResolution.width = width;
     this.currentResolution.height = height;
-    
-    for (const level of this.levels.values()) {
-      if (level.loaded) {
-        level.onResize(width, height);
-      }
-    }
+    setSharedLineResolution(width, height);
   }
 
   /**
@@ -445,12 +444,7 @@ export class LevelManager {
       return;
     }
     this.currentMinPixelWidthScale = scale;
-
-    for (const level of this.levels.values()) {
-      if (level.loaded && typeof level.setMinPixelWidthScale === 'function') {
-        level.setMinPixelWidthScale(scale);
-      }
-    }
+    setSharedMinPixelWidthScale(scale);
   }
 
   /**

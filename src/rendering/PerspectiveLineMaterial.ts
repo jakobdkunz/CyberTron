@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import {
+  bindLineMaterialToRenderContext,
+  patchLineNearPlaneShader,
+  sharedLineCameraNearUniform,
+  sharedMinPixelWidthScaleUniform,
+} from './LineRenderContext';
 
 /**
  * PerspectiveLineMaterial - LineMaterial with perspective attenuation and minimum width
@@ -14,7 +20,6 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 export class PerspectiveLineMaterial extends LineMaterial {
   private _worldLinewidth: number;
   private _minPixelWidth: number;
-  private _minPixelWidthScale: number;
 
   constructor(parameters?: ConstructorParameters<typeof LineMaterial>[0] & {
     worldLinewidth?: number;
@@ -37,12 +42,13 @@ export class PerspectiveLineMaterial extends LineMaterial {
     
     this._worldLinewidth = worldLinewidth;
     this._minPixelWidth = minPixelWidth;
-    this._minPixelWidthScale = 1.0; // Scale factor for portal rendering (portalRes/screenRes)
+    bindLineMaterialToRenderContext(this);
     
     // Add custom uniforms
     this.uniforms.worldLinewidth = { value: worldLinewidth };
     this.uniforms.minPixelWidth = { value: minPixelWidth };
-    this.uniforms.minPixelWidthScale = { value: 1.0 };
+    this.uniforms.minPixelWidthScale = sharedMinPixelWidthScaleUniform;
+    this.uniforms.lineCameraNear = sharedLineCameraNearUniform;
     
     // Custom cache key ensures our shader modifications are included in cache lookup
     // Include clipping state since it affects shader compilation
@@ -54,6 +60,7 @@ export class PerspectiveLineMaterial extends LineMaterial {
       shader.uniforms.worldLinewidth = this.uniforms.worldLinewidth;
       shader.uniforms.minPixelWidth = this.uniforms.minPixelWidth;
       shader.uniforms.minPixelWidthScale = this.uniforms.minPixelWidthScale;
+      shader.uniforms.lineCameraNear = this.uniforms.lineCameraNear;
       
       // Add uniform declarations to vertex shader
       shader.vertexShader = shader.vertexShader.replace(
@@ -61,8 +68,13 @@ export class PerspectiveLineMaterial extends LineMaterial {
         `uniform float linewidth;
 uniform float worldLinewidth;
 uniform float minPixelWidth;
-uniform float minPixelWidthScale;`
+uniform float minPixelWidthScale;
+uniform float lineCameraNear;`
       );
+
+      // Oblique portal clipping rewrites the projection entries that Three's
+      // stock wide-line near estimate relies on.
+      patchLineNearPlaneShader(shader, 'PerspectiveLineMaterial');
       
       // Replace the offset calculation in the non-WORLD_UNITS branch
       // Original: offset *= linewidth; offset /= resolution.y;
@@ -168,12 +180,11 @@ void main() {`
   }
 
   get minPixelWidthScale(): number {
-    return this._minPixelWidthScale;
+    return sharedMinPixelWidthScaleUniform.value;
   }
 
   set minPixelWidthScale(value: number) {
-    this._minPixelWidthScale = value;
-    this.uniforms.minPixelWidthScale.value = value;
+    sharedMinPixelWidthScaleUniform.value = value;
   }
 }
 

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { bindLineMaterialToRenderContext } from '../rendering/LineRenderContext';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { LevelChunk } from './LevelChunk';
@@ -68,7 +69,7 @@ export class Level2 extends LevelChunk {
   onResize(width: number, height: number): void {
     super.onResize(width, height); // Handle signposts
     for (const mat of this.lineMaterials) {
-      mat.resolution.set(width, height);
+      bindLineMaterialToRenderContext(mat);
     }
   }
 
@@ -78,12 +79,6 @@ export class Level2 extends LevelChunk {
    */
   setMinPixelWidthScale(scale: number): void {
     super.setMinPixelWidthScale(scale); // Handle signposts
-    for (const mat of this.lineMaterials) {
-      // Check if this is a PerspectiveLineMaterial with the scale uniform
-      if ('minPixelWidthScale' in mat) {
-        (mat as { minPixelWidthScale: number }).minPixelWidthScale = scale;
-      }
-    }
   }
 
   /**

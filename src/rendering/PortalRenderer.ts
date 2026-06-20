@@ -7,20 +7,31 @@ const RES_MEDIUM = 1024;  // 3-5 portals
 const RES_LOW = 256;      // 6+ portals
 const RES_DOWNGRADE_HOLD_FRAMES = 4;  // Drop quality quickly when load increases
 const RES_UPGRADE_HOLD_FRAMES = 20;   // Raise quality slowly to avoid oscillation
-const PORTAL_SCISSOR_SAMPLE_COUNT = 12;
+// A coarse polygon can underestimate the projected portal ellipse at oblique
+// angles, clipping line work near the rim. Keep this dense enough that the
+// remaining geometric error stays inside the explicit texel padding below.
+const PORTAL_SCISSOR_SAMPLE_COUNT = 64;
 const PORTAL_SCISSOR_PAD_PX = 2; // Extra padding for FXAA neighborhood taps
+const PORTAL_SCISSOR_PAD_TEXELS = 4; // Minimum target-space guard for FXAA and projection error
 const PORTAL_RENDER_VISIBILITY_MARGIN = 0.35; // Small hysteresis to avoid edge pop-in
 const PORTAL_PARTICLE_VISIBILITY_MARGIN = 4;  // Includes outward spark extent
-const PORTAL_SIDE_CLIP_PLANE_COUNT = 12;
-const PORTAL_SIDE_CLIP_BIAS = 0.01; // Slightly expand aperture to avoid edge over-clipping
-// Side planes form a polygonal approximation; inflate radius so it circumscribes
-// the true circle instead of inscribing it (prevents visible flat-edge clipping).
-const PORTAL_SIDE_CLIP_RADIUS_SCALE = 1 / Math.cos(Math.PI / PORTAL_SIDE_CLIP_PLANE_COUNT);
 
 // Callback type for updating line material resolutions
 type ResolutionUpdateCallback = (width: number, height: number) => void;
 // Callback type for updating minPixelWidthScale on PerspectiveLineMaterials
 type ScaleUpdateCallback = (scale: number) => void;
+
+interface PortalAtlasTile {
+  portal: Portal;
+  virtualWidth: number;
+  virtualHeight: number;
+  cropX: number;
+  cropY: number;
+  width: number;
+  height: number;
+  atlasX: number;
+  atlasY: number;
+}
 
 /**
  * PortalRenderer - Handles rendering portal views to render targets
@@ -50,6 +61,8 @@ export class PortalRenderer {
   private activeAdaptiveResolution: number | null = null;
   private pendingAdaptiveResolution: number | null = null;
   private pendingAdaptiveFrames = 0;
+  private portalAtlas: THREE.WebGLRenderTarget | null = null;
+  private portalAtlasType: THREE.TextureDataType | null = null;
   // Scratch objects reused every portal render to avoid per-frame allocations.
   private portalFlipQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
   private scratchSrcQuat = new THREE.Quaternion();
@@ -61,7 +74,6 @@ export class PortalRenderer {
   private scratchRelPos = new THREE.Vector3();
   private scratchExitPos = new THREE.Vector3();
   private scratchSrcNormal = new THREE.Vector3();
-  private scratchSrcScale = new THREE.Vector3(1, 1, 1);
   private scratchCamToSrcPortal = new THREE.Vector3();
   private scratchClipPortalNormal = new THREE.Vector3();
   private scratchClipPlane = new THREE.Plane();
@@ -80,18 +92,6 @@ export class PortalRenderer {
     { length: PORTAL_SCISSOR_SAMPLE_COUNT * 2 },
     () => new THREE.Vector3()
   );
-  private scratchPortalClipCenter = new THREE.Vector3();
-  private scratchPortalClipFallbackNormal = new THREE.Vector3(0, 0, 1);
-  private scratchPortalClipFallbackPoint = new THREE.Vector3();
-  private readonly portalSideClipPoints = Array.from(
-    { length: PORTAL_SIDE_CLIP_PLANE_COUNT },
-    () => new THREE.Vector3()
-  );
-  private readonly portalSideClipPlanes = Array.from(
-    { length: PORTAL_SIDE_CLIP_PLANE_COUNT },
-    () => new THREE.Plane()
-  );
-  private readonly portalCombinedClipPlanes: THREE.Plane[] = [];
   private readonly portalScissorSamples = this.createPortalScissorSamples();
 
   constructor(renderer: THREE.WebGLRenderer, mainCamera: THREE.PerspectiveCamera) {
@@ -112,11 +112,9 @@ export class PortalRenderer {
    * Compute the source portal's screen bounds and convert them to render-target pixels.
    * Returns false when the portal footprint cannot be derived reliably.
    */
-  private computePortalScissorRect(portal: Portal): boolean {
+  private computePortalScissorRect(portal: Portal, virtualWidth: number, virtualHeight: number): boolean {
     const screenW = Math.max(1, this.screenResolution.width);
     const screenH = Math.max(1, this.screenResolution.height);
-    const rtW = Math.max(1, portal.renderTarget.width);
-    const rtH = Math.max(1, portal.renderTarget.height);
     const nearZ = -Math.max(0.0001, this.mainCamera.near);
 
     let minX = Number.POSITIVE_INFINITY;
@@ -199,12 +197,18 @@ export class PortalRenderer {
 
     if (screenMaxX <= screenX || screenMaxY <= screenY) return false;
 
-    const scaleX = rtW / screenW;
-    const scaleY = rtH / screenH;
-    const scissorX = Math.floor(screenX * scaleX);
-    const scissorY = Math.floor(screenY * scaleY);
-    const scissorMaxX = Math.ceil(screenMaxX * scaleX);
-    const scissorMaxY = Math.ceil(screenMaxY * scaleY);
+    const scaleX = virtualWidth / screenW;
+    const scaleY = virtualHeight / screenH;
+    const scissorX = Math.max(0, Math.floor(screenX * scaleX) - PORTAL_SCISSOR_PAD_TEXELS);
+    const scissorY = Math.max(0, Math.floor(screenY * scaleY) - PORTAL_SCISSOR_PAD_TEXELS);
+    const scissorMaxX = Math.min(
+      virtualWidth,
+      Math.ceil(screenMaxX * scaleX) + PORTAL_SCISSOR_PAD_TEXELS
+    );
+    const scissorMaxY = Math.min(
+      virtualHeight,
+      Math.ceil(screenMaxY * scaleY) + PORTAL_SCISSOR_PAD_TEXELS
+    );
     const scissorW = scissorMaxX - scissorX;
     const scissorH = scissorMaxY - scissorY;
 
@@ -214,50 +218,101 @@ export class PortalRenderer {
     return true;
   }
 
-  /**
-   * Build side clipping planes for the portal aperture cone.
-   * Planes are oriented so the destination portal center remains inside (distance >= 0).
-   */
-  private computePortalSideClipPlanes(
-    dest: Portal,
-    destQuat: THREE.Quaternion,
-    camPos: THREE.Vector3,
-    apertureRadius: number
-  ): THREE.Plane[] {
-    const center = dest.mesh.getWorldPosition(this.scratchPortalClipCenter);
-    const sampleCount = PORTAL_SIDE_CLIP_PLANE_COUNT;
-    const sideClipRadius = apertureRadius * PORTAL_SIDE_CLIP_RADIUS_SCALE;
+  private preparePortalAtlas(portals: Portal[], resolution: number): Map<Portal, PortalAtlasTile> {
+    const virtualWidth = resolution === -1 ? this.screenResolution.width : resolution;
+    const virtualHeight = resolution === -1 ? this.screenResolution.height : resolution;
+    const tiles: PortalAtlasTile[] = [];
+    let totalArea = 0;
+    let widestTile = 0;
 
-    for (let i = 0; i < sampleCount; i++) {
-      const t = (i / sampleCount) * Math.PI * 2;
-      this.portalSideClipPoints[i]
-        .set(Math.cos(t) * sideClipRadius, Math.sin(t) * sideClipRadius, 0)
-        .applyQuaternion(destQuat)
-        .add(center);
-    }
-
-    for (let i = 0; i < sampleCount; i++) {
-      const a = this.portalSideClipPoints[i];
-      const b = this.portalSideClipPoints[(i + 1) % sampleCount];
-      const plane = this.portalSideClipPlanes[i];
-      plane.setFromCoplanarPoints(camPos, a, b);
-
-      // Degenerate edge/camera configuration fallback: use destination portal normal.
-      if (!Number.isFinite(plane.constant) || plane.normal.lengthSq() < 0.000001) {
-        dest.mesh.getWorldDirection(this.scratchPortalClipFallbackNormal);
-        this.scratchPortalClipFallbackPoint.copy(a);
-        plane.setFromNormalAndCoplanarPoint(
-          this.scratchPortalClipFallbackNormal,
-          this.scratchPortalClipFallbackPoint
-        );
+    for (const portal of portals) {
+      portal.mesh.updateMatrixWorld(true);
+      if (!this.computePortalScissorRect(portal, virtualWidth, virtualHeight)) {
+        this.scratchPortalScissor.set(0, 0, virtualWidth, virtualHeight);
       }
-
-      // Three clipping keeps distance >= 0. Ensure center is inside, then relax slightly.
-      if (plane.distanceToPoint(center) < 0) plane.negate();
-      plane.constant += PORTAL_SIDE_CLIP_BIAS;
+      const tile: PortalAtlasTile = {
+        portal,
+        virtualWidth,
+        virtualHeight,
+        cropX: this.scratchPortalScissor.x,
+        cropY: this.scratchPortalScissor.y,
+        width: this.scratchPortalScissor.z,
+        height: this.scratchPortalScissor.w,
+        atlasX: 0,
+        atlasY: 0,
+      };
+      tiles.push(tile);
+      totalArea += tile.width * tile.height;
+      widestTile = Math.max(widestTile, tile.width);
     }
 
-    return this.portalSideClipPlanes;
+    const maxTextureSize = this.renderer.capabilities.maxTextureSize;
+    const rowLimit = Math.min(
+      maxTextureSize,
+      Math.max(widestTile, Math.ceil(Math.sqrt(Math.max(1, totalArea))))
+    );
+    let x = 0;
+    let y = 0;
+    let rowHeight = 0;
+    let usedWidth = 0;
+
+    for (const tile of tiles) {
+      if (x > 0 && x + tile.width > rowLimit) {
+        x = 0;
+        y += rowHeight;
+        rowHeight = 0;
+      }
+      tile.atlasX = x;
+      tile.atlasY = y;
+      x += tile.width;
+      rowHeight = Math.max(rowHeight, tile.height);
+      usedWidth = Math.max(usedWidth, x);
+    }
+
+    const usedHeight = y + rowHeight;
+    const type = portals[0]?.getRenderTargetType() ?? THREE.HalfFloatType;
+    const filter = resolution === -1 ? THREE.NearestFilter : THREE.LinearFilter;
+    const atlas = this.ensurePortalAtlas(usedWidth, usedHeight, type, filter);
+    const tileMap = new Map<Portal, PortalAtlasTile>();
+    for (const tile of tiles) {
+      tile.portal.useSharedRenderTarget(atlas);
+      tileMap.set(tile.portal, tile);
+    }
+    return tileMap;
+  }
+
+  private ensurePortalAtlas(
+    requiredWidth: number,
+    requiredHeight: number,
+    type: THREE.TextureDataType,
+    filter: THREE.MagnificationTextureFilter
+  ): THREE.WebGLRenderTarget {
+    const bucketSize = 64;
+    const width = Math.max(64, Math.ceil(requiredWidth / bucketSize) * bucketSize);
+    const height = Math.max(64, Math.ceil(requiredHeight / bucketSize) * bucketSize);
+    const nextWidth = Math.max(this.portalAtlas?.width ?? 0, width);
+    const nextHeight = Math.max(this.portalAtlas?.height ?? 0, height);
+    const needsCreate = !this.portalAtlas || this.portalAtlasType !== type ||
+      this.portalAtlas.width !== nextWidth || this.portalAtlas.height !== nextHeight;
+
+    let atlas = this.portalAtlas;
+    if (needsCreate) {
+      this.portalAtlas?.dispose();
+      atlas = new THREE.WebGLRenderTarget(nextWidth, nextHeight, {
+        minFilter: filter,
+        magFilter: filter,
+        type,
+        samples: 0,
+      });
+      this.portalAtlas = atlas;
+      this.portalAtlasType = type;
+    } else if (atlas && (atlas.texture.minFilter !== filter || atlas.texture.magFilter !== filter)) {
+      atlas.texture.minFilter = filter;
+      atlas.texture.magFilter = filter;
+      atlas.texture.needsUpdate = true;
+    }
+
+    return atlas!;
   }
 
   /**
@@ -435,21 +490,25 @@ export class PortalRenderer {
    * @param allPortals All portals for visibility management
    * @param depth Render depth: 0 = full detail with particles, 1 = rings only
    */
-  renderPortal(portal: Portal, scene: THREE.Scene, resolution?: number, allPortals?: Portal[], depth = 0): void {
+  renderPortal(
+    portal: Portal,
+    scene: THREE.Scene,
+    resolution?: number,
+    allPortals?: Portal[],
+    depth = 0,
+    atlasTile?: PortalAtlasTile
+  ): void {
     if (!portal.destination) return;
     
     // Skip rendering for shrunk/distant portals (performance optimization)
     if (!portal.shouldRenderView()) return;
 
-    // Apply resolution if specified
-    if (resolution !== undefined) {
-      if (resolution === -1) {
-        // Native mode: rectangular render target matching screen dimensions
-        portal.setRenderResolution(this.screenResolution.width, this.screenResolution.height);
-      } else {
-        portal.setRenderResolution(resolution);
-      }
-    }
+    // Keep the original full-frame projection dimensions as a virtual viewport.
+    // Only the portal's visible rectangle will receive physical render-target storage.
+    const virtualWidth = atlasTile?.virtualWidth ??
+      (resolution === -1 ? this.screenResolution.width : (resolution ?? portal.renderTarget.width));
+    const virtualHeight = atlasTile?.virtualHeight ??
+      (resolution === -1 ? this.screenResolution.height : (resolution ?? portal.renderTarget.height));
 
     const dest = portal.destination;
     const portalCam = portal.camera;
@@ -547,46 +606,42 @@ export class PortalRenderer {
     // (e.g., back-face edges of tron blocks near the portal entrance)
     dest.hideExcludedObjects();
 
+    if (!atlasTile && !this.computePortalScissorRect(portal, virtualWidth, virtualHeight)) {
+      this.scratchPortalScissor.set(0, 0, virtualWidth, virtualHeight);
+    }
+    const cropX = atlasTile?.cropX ?? this.scratchPortalScissor.x;
+    const cropY = atlasTile?.cropY ?? this.scratchPortalScissor.y;
+    const cropWidth = atlasTile?.width ?? this.scratchPortalScissor.z;
+    const cropHeight = atlasTile?.height ?? this.scratchPortalScissor.w;
+    const targetX = atlasTile?.atlasX ?? 0;
+    const targetY = atlasTile?.atlasY ?? 0;
+
+    if (!atlasTile) portal.ensureRenderTargetCapacity(cropWidth, cropHeight, resolution === -1);
+    portal.setRenderCrop(
+      virtualWidth,
+      virtualHeight,
+      cropX,
+      cropY,
+      cropWidth,
+      cropHeight,
+      targetX,
+      targetY
+    );
+
     const target = portal.renderTarget;
-    const rtW = target.width;
-    const rtH = target.height;
     this.scratchPrevScissor.copy(target.scissor);
     this.scratchPrevViewport.copy(target.viewport);
     const hadTargetScissorTest = target.scissorTest;
 
     // Render to portal's render target
-    target.viewport.set(0, 0, rtW, rtH);
-    if (this.computePortalScissorRect(portal)) {
-      target.scissor.set(
-        this.scratchPortalScissor.x,
-        this.scratchPortalScissor.y,
-        this.scratchPortalScissor.z,
-        this.scratchPortalScissor.w
-      );
-      target.scissorTest = true;
-    } else {
-      target.scissor.set(0, 0, rtW, rtH);
-      target.scissorTest = false;
-    }
-    const prevGlobalClipPlanes = this.renderer.clippingPlanes;
-    // Aperture is defined by the SOURCE portal size (including expansion scale),
-    // then mapped into destination space by the portal transform.
-    portal.mesh.getWorldScale(this.scratchSrcScale);
-    const sourceApertureRadius = portal.radius * this.scratchSrcScale.x;
-      const sideClipPlanes = this.computePortalSideClipPlanes(
-        dest,
-        this.scratchDstQuat,
-        portalCam.position,
-        sourceApertureRadius
-      );
-    this.portalCombinedClipPlanes.length = 0;
-    for (const p of prevGlobalClipPlanes) this.portalCombinedClipPlanes.push(p);
-    for (const p of sideClipPlanes) this.portalCombinedClipPlanes.push(p);
-    this.renderer.clippingPlanes = this.portalCombinedClipPlanes;
+    // Offset the unchanged full-frame viewport into the crop. Integer offsets
+    // preserve the original pixel centers and therefore the rendered image.
+    target.viewport.set(targetX - cropX, targetY - cropY, virtualWidth, virtualHeight);
+    target.scissor.set(targetX, targetY, cropWidth, cropHeight);
+    target.scissorTest = true;
     this.renderer.setRenderTarget(target);
     this.renderer.clear(true, true, true);
     this.renderer.render(scene, portalCam);
-    this.renderer.clippingPlanes = prevGlobalClipPlanes;
     target.scissor.copy(this.scratchPrevScissor);
     target.viewport.copy(this.scratchPrevViewport);
     target.scissorTest = hadTargetScissorTest;
@@ -692,6 +747,9 @@ export class PortalRenderer {
 
     // Determine adaptive resolution based on visible count
     const resolution = this.getStableAdaptiveResolution(visiblePortals.length);
+    const atlasTiles = visiblePortals.length > 0
+      ? this.preparePortalAtlas(visiblePortals, resolution)
+      : new Map<Portal, PortalAtlasTile>();
 
     // PASS 1: Render ALL portals at depth 1 (geometry + rings, no particles/textures)
     // This creates textures for nested portal views
@@ -741,7 +799,7 @@ export class PortalRenderer {
         onBeforePortalRender(portal, portal.destination.levelId);
       }
       
-      this.renderPortal(portal, scene, resolution, portals, 0);
+      this.renderPortal(portal, scene, resolution, portals, 0, atlasTiles.get(portal));
     }
     
     // Restore resolution and scale for main scene render

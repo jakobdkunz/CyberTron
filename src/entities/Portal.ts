@@ -57,6 +57,7 @@ export class Portal {
   material: THREE.ShaderMaterial;
   camera: THREE.PerspectiveCamera;
   renderTarget: THREE.WebGLRenderTarget;
+  private ownsRenderTarget = true;
   destination: Portal | null = null;
   color: number;
   levelId: number;
@@ -94,7 +95,7 @@ export class Portal {
     spinSpeeds: Float32Array;
   } | null = null;
   // Spark pool bookkeeping (no dead-slot scans, active-only updates)
-  private sparkActiveIndices: Int32Array | null = null;
+  private sparkActiveIndices: Uint16Array | null = null;
   private sparkActiveSlotByIndex: Int32Array | null = null;
   private sparkFreeIndices: Int32Array | null = null;
   private sparkActiveCount = 0;
@@ -151,6 +152,8 @@ export class Portal {
         applyGamma: { value: true }, // Default matches postProcessing=false default
         applyFXAA: { value: true },  // FXAA replaces MSAA for anti-aliasing
         portalResolution: { value: new THREE.Vector2(PORTAL_RES, PORTAL_RES) },
+        portalUvTransform: { value: new THREE.Vector4(1, 1, 0, 0) },
+        portalUvClamp: { value: new THREE.Vector4(0, 0, 1, 1) },
       },
       vertexShader: portalVertexShader,
       fragmentShader: portalFragmentShader,
@@ -260,7 +263,9 @@ export class Portal {
     };
 
     // Initialize spark pool bookkeeping.
-    this.sparkActiveIndices = new Int32Array(SPARK_COUNT);
+    // Uint16 is sufficient for this pool and doubles as the geometry's dynamic
+    // draw index, so dead particles never reach the vertex shader.
+    this.sparkActiveIndices = new Uint16Array(SPARK_COUNT);
     this.sparkActiveSlotByIndex = new Int32Array(SPARK_COUNT);
     this.sparkFreeIndices = new Int32Array(SPARK_COUNT);
     this.sparkActiveCount = 0;
@@ -282,6 +287,10 @@ export class Portal {
     const sizeAttr = new THREE.BufferAttribute(this.sparkData.sizes, 1);
     sizeAttr.setUsage(THREE.DynamicDrawUsage);
     geometry.setAttribute('size', sizeAttr);
+    const activeIndexAttr = new THREE.BufferAttribute(this.sparkActiveIndices, 1);
+    activeIndexAttr.setUsage(THREE.DynamicDrawUsage);
+    geometry.setIndex(activeIndexAttr);
+    geometry.setDrawRange(0, 0);
 
     // Create shader material for point sprites with intense glow
     const material = new THREE.ShaderMaterial({
@@ -616,6 +625,10 @@ export class Portal {
     // Mark attributes for update
     (this.sparkSystem.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (this.sparkSystem.geometry.attributes.size as THREE.BufferAttribute).needsUpdate = true;
+    if (this.sparkSystem.geometry.index) {
+      this.sparkSystem.geometry.index.needsUpdate = true;
+    }
+    this.sparkSystem.geometry.setDrawRange(0, this.sparkActiveCount);
   }
 
   private applyScale(scale: number): void {
@@ -921,7 +934,7 @@ export class Portal {
       world.removeRigidBody(this.borderBody);
     }
 
-    this.renderTarget.dispose();
+    if (this.ownsRenderTarget) this.renderTarget.dispose();
     this.material.dispose();
     this.mesh.geometry.dispose();
     this.border.geometry.dispose();
@@ -966,12 +979,76 @@ export class Portal {
     this.currentHeight = h;
     
     // Dispose old render target
-    this.renderTarget.dispose();
+    if (this.ownsRenderTarget) this.renderTarget.dispose();
     this.renderTarget = this.createRenderTarget(width, h);
+    this.ownsRenderTarget = true;
     
     // Update material references
     this.material.uniforms.portalTexture.value = this.renderTarget.texture;
     this.material.uniforms.portalResolution.value.set(width, h);
+  }
+
+  /**
+   * Ensure a cropped portal view fits without resizing for every pixel of motion.
+   * Targets grow in small buckets and are reused until a larger crop is required.
+   */
+  ensureRenderTargetCapacity(requiredWidth: number, requiredHeight: number, pixelPerfect: boolean): void {
+    const bucketSize = 64;
+    const width = Math.max(64, Math.ceil(requiredWidth / bucketSize) * bucketSize);
+    const height = Math.max(64, Math.ceil(requiredHeight / bucketSize) * bucketSize);
+    const nextWidth = Math.max(this.currentWidth, width);
+    const nextHeight = Math.max(this.currentHeight, height);
+
+    if (nextWidth !== this.currentWidth || nextHeight !== this.currentHeight) {
+      this.setRenderResolution(nextWidth, nextHeight);
+    }
+
+    const filter = pixelPerfect ? THREE.NearestFilter : THREE.LinearFilter;
+    if (this.renderTarget.texture.minFilter !== filter || this.renderTarget.texture.magFilter !== filter) {
+      this.renderTarget.texture.minFilter = filter;
+      this.renderTarget.texture.magFilter = filter;
+      this.renderTarget.texture.needsUpdate = true;
+    }
+  }
+
+  /** Map full-screen portal UVs into the active crop within the allocated target. */
+  setRenderCrop(
+    virtualWidth: number,
+    virtualHeight: number,
+    cropX: number,
+    cropY: number,
+    cropWidth: number,
+    cropHeight: number,
+    targetX = 0,
+    targetY = 0
+  ): void {
+    const targetWidth = this.renderTarget.width;
+    const targetHeight = this.renderTarget.height;
+    this.material.uniforms.portalResolution.value.set(targetWidth, targetHeight);
+    this.material.uniforms.portalUvTransform.value.set(
+      virtualWidth / targetWidth,
+      virtualHeight / targetHeight,
+      (targetX - cropX) / targetWidth,
+      (targetY - cropY) / targetHeight
+    );
+    this.material.uniforms.portalUvClamp.value.set(
+      (targetX + 0.5) / targetWidth,
+      (targetY + 0.5) / targetHeight,
+      (targetX + cropWidth - 0.5) / targetWidth,
+      (targetY + cropHeight - 0.5) / targetHeight
+    );
+  }
+
+  /** Use a renderer-owned atlas instead of retaining a per-portal target. */
+  useSharedRenderTarget(target: THREE.WebGLRenderTarget): void {
+    if (this.renderTarget === target) return;
+    if (this.ownsRenderTarget) this.renderTarget.dispose();
+    this.renderTarget = target;
+    this.ownsRenderTarget = false;
+    this.currentWidth = target.width;
+    this.currentHeight = target.height;
+    this.material.uniforms.portalTexture.value = target.texture;
+    this.material.uniforms.portalResolution.value.set(target.width, target.height);
   }
 
   /**
@@ -995,6 +1072,9 @@ export class Portal {
   setRenderTargetType(type: THREE.TextureDataType): void {
     if (this.renderTargetType === type) return;
     this.renderTargetType = type;
+
+    // The PortalRenderer owns and recreates shared atlas targets.
+    if (!this.ownsRenderTarget) return;
 
     this.renderTarget.dispose();
     this.renderTarget = this.createRenderTarget(this.currentWidth, this.currentHeight);

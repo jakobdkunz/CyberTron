@@ -43,6 +43,8 @@ uniform float opacity;
 uniform bool applyGamma;
 uniform bool applyFXAA;
 uniform vec2 portalResolution;
+uniform vec4 portalUvTransform;
+uniform vec4 portalUvClamp;
 varying vec4 vScreenPos;
 
 // Exact linear to sRGB conversion (IEC 61966-2-1 piecewise)
@@ -62,7 +64,7 @@ vec3 linearToSRGB(vec3 linear) {
 // By converting to sRGB before FXAA processing, edge detection and blending happen
 // in perceptual space - the same space the main camera's MSAA effectively operates in.
 vec3 sampleSRGB(sampler2D tex, vec2 uv) {
-  return linearToSRGB(texture2D(tex, uv).rgb);
+  return linearToSRGB(texture2D(tex, clamp(uv, portalUvClamp.xy, portalUvClamp.zw)).rgb);
 }
 
 // FXAA 3.11 operating in sRGB space.
@@ -111,7 +113,7 @@ vec4 portalFXAA_sRGB(sampler2D tex, vec2 uv, vec2 res) {
 
   float lumaB = dot(rgbB, luma);
   vec3 result = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
-  return vec4(result, texture2D(tex, uv).a);
+  return vec4(result, texture2D(tex, clamp(uv, portalUvClamp.xy, portalUvClamp.zw)).a);
 }
 
 void main() {
@@ -126,6 +128,8 @@ void main() {
     discard;
   }
 
+  screenUV = screenUV * portalUvTransform.xy + portalUvTransform.zw;
+
   vec3 outputColor;
 
   if (applyFXAA && applyGamma) {
@@ -135,7 +139,7 @@ void main() {
     // mismatch vs the main framebuffer's sRGB-space MSAA.
     outputColor = portalFXAA_sRGB(portalTexture, screenUV, portalResolution).rgb;
   } else {
-    vec4 texColor = texture2D(portalTexture, screenUV);
+    vec4 texColor = texture2D(portalTexture, clamp(screenUV, portalUvClamp.xy, portalUvClamp.zw));
     // Portal texture is LINEAR. Convert to sRGB when rendering directly to screen.
     outputColor = applyGamma ? linearToSRGB(texColor.rgb) : texColor.rgb;
   }
