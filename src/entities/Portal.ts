@@ -84,10 +84,12 @@ export class Portal {
   private sparkSystem: THREE.Points | null = null;
   private sparkData: {
     positions: Float32Array;
+    renderPositions: Float32Array;
     velocities: Float32Array;
     lifetimes: Float32Array;
     ages: Float32Array;
     sizes: Float32Array;
+    renderSizes: Float32Array;
     // For ring particles: track angle and radius for spinning
     angles: Float32Array;
     radii: Float32Array;
@@ -158,7 +160,9 @@ export class Portal {
       vertexShader: portalVertexShader,
       fragmentShader: portalFragmentShader,
       side: THREE.DoubleSide,
-      transparent: true,
+      // Fully opaque during normal play so a close portal can reject main-scene
+      // fragments behind it. Fade-in temporarily enables transparency.
+      transparent: false,
     });
 
     // Portal surface (passable - no collision)
@@ -166,6 +170,9 @@ export class Portal {
     this.mesh = new THREE.Mesh(geo, this.material);
     this.mesh.position.copy(position);
     this.mesh.rotation.copy(rotation);
+    // Draw early in the opaque pass; nearer geometry still wins the depth test,
+    // while geometry behind the portal avoids unnecessary shading.
+    this.mesh.renderOrder = -1;
     this.mesh.userData.isPortal = true; // Mark for grapple raycast to skip
     this.parent.add(this.mesh);
 
@@ -252,10 +259,12 @@ export class Portal {
     // Initialize particle data arrays
     this.sparkData = {
       positions: new Float32Array(SPARK_COUNT * 3),
+      renderPositions: new Float32Array(SPARK_COUNT * 3),
       velocities: new Float32Array(SPARK_COUNT * 3),
       lifetimes: new Float32Array(SPARK_COUNT),
       ages: new Float32Array(SPARK_COUNT),
       sizes: new Float32Array(SPARK_COUNT),
+      renderSizes: new Float32Array(SPARK_COUNT),
       angles: new Float32Array(SPARK_COUNT),
       radii: new Float32Array(SPARK_COUNT),
       isRingParticle: new Uint8Array(SPARK_COUNT),
@@ -263,8 +272,7 @@ export class Portal {
     };
 
     // Initialize spark pool bookkeeping.
-    // Uint16 is sufficient for this pool and doubles as the geometry's dynamic
-    // draw index, so dead particles never reach the vertex shader.
+    // Uint16 is sufficient for this pool and keeps active simulation slots compact.
     this.sparkActiveIndices = new Uint16Array(SPARK_COUNT);
     this.sparkActiveSlotByIndex = new Int32Array(SPARK_COUNT);
     this.sparkFreeIndices = new Int32Array(SPARK_COUNT);
@@ -281,15 +289,12 @@ export class Portal {
 
     // Create geometry
     const geometry = new THREE.BufferGeometry();
-    const positionAttr = new THREE.BufferAttribute(this.sparkData.positions, 3);
+    const positionAttr = new THREE.BufferAttribute(this.sparkData.renderPositions, 3);
     positionAttr.setUsage(THREE.DynamicDrawUsage);
     geometry.setAttribute('position', positionAttr);
-    const sizeAttr = new THREE.BufferAttribute(this.sparkData.sizes, 1);
+    const sizeAttr = new THREE.BufferAttribute(this.sparkData.renderSizes, 1);
     sizeAttr.setUsage(THREE.DynamicDrawUsage);
     geometry.setAttribute('size', sizeAttr);
-    const activeIndexAttr = new THREE.BufferAttribute(this.sparkActiveIndices, 1);
-    activeIndexAttr.setUsage(THREE.DynamicDrawUsage);
-    geometry.setIndex(activeIndexAttr);
     geometry.setDrawRange(0, 0);
 
     // Create shader material for point sprites with intense glow
@@ -517,10 +522,12 @@ export class Portal {
     if (!this.particleUpdatesEnabled) return;
 
     const positions = this.sparkData.positions;
+    const renderPositions = this.sparkData.renderPositions;
     const velocities = this.sparkData.velocities;
     const lifetimes = this.sparkData.lifetimes;
     const ages = this.sparkData.ages;
     const sizes = this.sparkData.sizes;
+    const renderSizes = this.sparkData.renderSizes;
     const angles = this.sparkData.angles;
     const radii = this.sparkData.radii;
     const spinSpeeds = this.sparkData.spinSpeeds;
@@ -619,14 +626,27 @@ export class Portal {
       const fadeOut = 1 - lifeRatio;
       sizes[i] = SPARK_SIZE_START * fadeOut * fadeOut;
 
+      // Pack live particles contiguously in their existing active draw order.
+      // The simulation remains sparse, while GPU uploads cover only live data.
+      const renderI3 = activeCursor * 3;
+      renderPositions[renderI3] = positions[i3];
+      renderPositions[renderI3 + 1] = positions[i3 + 1];
+      renderPositions[renderI3 + 2] = positions[i3 + 2];
+      renderSizes[activeCursor] = sizes[i];
+
       activeCursor++;
     }
 
-    // Mark attributes for update
-    (this.sparkSystem.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-    (this.sparkSystem.geometry.attributes.size as THREE.BufferAttribute).needsUpdate = true;
-    if (this.sparkSystem.geometry.index) {
-      this.sparkSystem.geometry.index.needsUpdate = true;
+    // Upload only the packed live ranges.
+    const positionAttribute = this.sparkSystem.geometry.attributes.position as THREE.BufferAttribute;
+    const sizeAttribute = this.sparkSystem.geometry.attributes.size as THREE.BufferAttribute;
+    positionAttribute.clearUpdateRanges();
+    sizeAttribute.clearUpdateRanges();
+    if (this.sparkActiveCount > 0) {
+      positionAttribute.addUpdateRange(0, this.sparkActiveCount * 3);
+      sizeAttribute.addUpdateRange(0, this.sparkActiveCount);
+      positionAttribute.needsUpdate = true;
+      sizeAttribute.needsUpdate = true;
     }
     this.sparkSystem.geometry.setDrawRange(0, this.sparkActiveCount);
   }
@@ -689,6 +709,10 @@ export class Portal {
       if (Math.abs(this.fadeOpacity - this.fadeTarget) < 0.01) {
         this.fadeOpacity = this.fadeTarget;
         this.isFading = false;
+        if (this.fadeOpacity >= 1) {
+          this.material.transparent = false;
+          this.mesh.renderOrder = -1;
+        }
       }
       
       // Apply opacity to material
@@ -911,6 +935,8 @@ export class Portal {
     this.fadeTarget = 1;
     this.isFading = true;
     this.material.uniforms.opacity.value = 0;
+    this.material.transparent = true;
+    this.mesh.renderOrder = 0;
   }
 
   /**
@@ -1243,7 +1269,18 @@ export class Portal {
         positions[i + 1] += offset.y;
         positions[i + 2] += offset.z;
       }
-      (this.sparkSystem.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      const renderPositions = this.sparkData.renderPositions;
+      for (let i = 0; i < this.sparkActiveCount * 3; i += 3) {
+        renderPositions[i] += offset.x;
+        renderPositions[i + 1] += offset.y;
+        renderPositions[i + 2] += offset.z;
+      }
+      const positionAttribute = this.sparkSystem.geometry.attributes.position as THREE.BufferAttribute;
+      positionAttribute.clearUpdateRanges();
+      if (this.sparkActiveCount > 0) {
+        positionAttribute.addUpdateRange(0, this.sparkActiveCount * 3);
+        positionAttribute.needsUpdate = true;
+      }
       if (this.sparkSystem.geometry.boundingSphere) {
         this.sparkSystem.geometry.boundingSphere.center.add(offset);
       }

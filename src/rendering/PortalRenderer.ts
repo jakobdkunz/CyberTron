@@ -15,6 +15,7 @@ const PORTAL_SCISSOR_PAD_PX = 2; // Extra padding for FXAA neighborhood taps
 const PORTAL_SCISSOR_PAD_TEXELS = 4; // Minimum target-space guard for FXAA and projection error
 const PORTAL_RENDER_VISIBILITY_MARGIN = 0.35; // Small hysteresis to avoid edge pop-in
 const PORTAL_PARTICLE_VISIBILITY_MARGIN = 4;  // Includes outward spark extent
+const PORTAL_ATLAS_SHRINK_HOLD_FRAMES = 120;
 
 // Callback type for updating line material resolutions
 type ResolutionUpdateCallback = (width: number, height: number) => void;
@@ -63,6 +64,13 @@ export class PortalRenderer {
   private pendingAdaptiveFrames = 0;
   private portalAtlas: THREE.WebGLRenderTarget | null = null;
   private portalAtlasType: THREE.TextureDataType | null = null;
+  private pendingAtlasShrinkWidth = 0;
+  private pendingAtlasShrinkHeight = 0;
+  private pendingAtlasShrinkFrames = 0;
+  private readonly visiblePortalsScratch: Portal[] = [];
+  private readonly atlasTilePool: PortalAtlasTile[] = [];
+  private readonly atlasTileMap = new Map<Portal, PortalAtlasTile>();
+  private readonly portalsNeedingParticleUpdates = new Set<Portal>();
   // Scratch objects reused every portal render to avoid per-frame allocations.
   private portalFlipQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
   private scratchSrcQuat = new THREE.Quaternion();
@@ -221,27 +229,28 @@ export class PortalRenderer {
   private preparePortalAtlas(portals: Portal[], resolution: number): Map<Portal, PortalAtlasTile> {
     const virtualWidth = resolution === -1 ? this.screenResolution.width : resolution;
     const virtualHeight = resolution === -1 ? this.screenResolution.height : resolution;
-    const tiles: PortalAtlasTile[] = [];
+    const tiles = this.atlasTilePool;
+    tiles.length = portals.length;
     let totalArea = 0;
     let widestTile = 0;
 
-    for (const portal of portals) {
+    for (let i = 0; i < portals.length; i++) {
+      const portal = portals[i];
       portal.mesh.updateMatrixWorld(true);
       if (!this.computePortalScissorRect(portal, virtualWidth, virtualHeight)) {
         this.scratchPortalScissor.set(0, 0, virtualWidth, virtualHeight);
       }
-      const tile: PortalAtlasTile = {
-        portal,
-        virtualWidth,
-        virtualHeight,
-        cropX: this.scratchPortalScissor.x,
-        cropY: this.scratchPortalScissor.y,
-        width: this.scratchPortalScissor.z,
-        height: this.scratchPortalScissor.w,
-        atlasX: 0,
-        atlasY: 0,
-      };
-      tiles.push(tile);
+      const tile = tiles[i] ?? {} as PortalAtlasTile;
+      tile.portal = portal;
+      tile.virtualWidth = virtualWidth;
+      tile.virtualHeight = virtualHeight;
+      tile.cropX = this.scratchPortalScissor.x;
+      tile.cropY = this.scratchPortalScissor.y;
+      tile.width = this.scratchPortalScissor.z;
+      tile.height = this.scratchPortalScissor.w;
+      tile.atlasX = 0;
+      tile.atlasY = 0;
+      tiles[i] = tile;
       totalArea += tile.width * tile.height;
       widestTile = Math.max(widestTile, tile.width);
     }
@@ -273,7 +282,8 @@ export class PortalRenderer {
     const type = portals[0]?.getRenderTargetType() ?? THREE.HalfFloatType;
     const filter = resolution === -1 ? THREE.NearestFilter : THREE.LinearFilter;
     const atlas = this.ensurePortalAtlas(usedWidth, usedHeight, type, filter);
-    const tileMap = new Map<Portal, PortalAtlasTile>();
+    const tileMap = this.atlasTileMap;
+    tileMap.clear();
     for (const tile of tiles) {
       tile.portal.useSharedRenderTarget(atlas);
       tileMap.set(tile.portal, tile);
@@ -290,12 +300,45 @@ export class PortalRenderer {
     const bucketSize = 64;
     const width = Math.max(64, Math.ceil(requiredWidth / bucketSize) * bucketSize);
     const height = Math.max(64, Math.ceil(requiredHeight / bucketSize) * bucketSize);
-    const nextWidth = Math.max(this.portalAtlas?.width ?? 0, width);
-    const nextHeight = Math.max(this.portalAtlas?.height ?? 0, height);
-    const needsCreate = !this.portalAtlas || this.portalAtlasType !== type ||
-      this.portalAtlas.width !== nextWidth || this.portalAtlas.height !== nextHeight;
-
     let atlas = this.portalAtlas;
+    let nextWidth = width;
+    let nextHeight = height;
+    let needsCreate = !atlas || this.portalAtlasType !== type;
+
+    if (atlas && !needsCreate) {
+      const needsGrowth = width > atlas.width || height > atlas.height;
+      if (needsGrowth) {
+        // Protect performance immediately when more atlas space is required,
+        // but do not shrink the other dimension during the same allocation.
+        nextWidth = Math.max(atlas.width, width);
+        nextHeight = Math.max(atlas.height, height);
+        needsCreate = true;
+        this.resetPendingAtlasShrink();
+      } else if (width < atlas.width || height < atlas.height) {
+        if (this.pendingAtlasShrinkWidth === width && this.pendingAtlasShrinkHeight === height) {
+          this.pendingAtlasShrinkFrames++;
+        } else {
+          this.pendingAtlasShrinkWidth = width;
+          this.pendingAtlasShrinkHeight = height;
+          this.pendingAtlasShrinkFrames = 1;
+        }
+
+        if (this.pendingAtlasShrinkFrames >= PORTAL_ATLAS_SHRINK_HOLD_FRAMES) {
+          needsCreate = true;
+          this.resetPendingAtlasShrink();
+        } else {
+          nextWidth = atlas.width;
+          nextHeight = atlas.height;
+        }
+      } else {
+        nextWidth = atlas.width;
+        nextHeight = atlas.height;
+        this.resetPendingAtlasShrink();
+      }
+    } else if (needsCreate) {
+      this.resetPendingAtlasShrink();
+    }
+
     if (needsCreate) {
       this.portalAtlas?.dispose();
       atlas = new THREE.WebGLRenderTarget(nextWidth, nextHeight, {
@@ -313,6 +356,12 @@ export class PortalRenderer {
     }
 
     return atlas!;
+  }
+
+  private resetPendingAtlasShrink(): void {
+    this.pendingAtlasShrinkWidth = 0;
+    this.pendingAtlasShrinkHeight = 0;
+    this.pendingAtlasShrinkFrames = 0;
   }
 
   /**
@@ -490,7 +539,7 @@ export class PortalRenderer {
    * @param allPortals All portals for visibility management
    * @param depth Render depth: 0 = full detail with particles, 1 = rings only
    */
-  renderPortal(
+  private renderPortal(
     portal: Portal,
     scene: THREE.Scene,
     resolution?: number,
@@ -576,30 +625,19 @@ export class PortalRenderer {
 
     const allPortalsList: Portal[] = allPortals || [portal, dest];
     
-    // Set up portal visibility for this render
+    // Portal surfaces are hidden once for the whole batch. Only particle
+    // visibility varies between individual portal cameras.
     for (const p of allPortalsList) {
+      let sparksVisible: boolean;
       if (p === portal) {
-        // Source portal: hidden, but sparks visible for self-viewing (if not debug-disabled)
-        p.mesh.visible = false;
-        p.border.visible = false;
-        const sparks = p.getSparkSystem();
-        if (sparks) sparks.visible = this.shouldRenderPortalParticlesInView(p, depth);
+        sparksVisible = this.shouldRenderPortalParticlesInView(p, depth);
       } else if (p === dest) {
-        // Destination portal: completely hidden (camera is at this position)
-        p.mesh.visible = false;
-        p.border.visible = false;
-        const sparks = p.getSparkSystem();
-        if (sparks) sparks.visible = false;
+        sparksVisible = false;
       } else {
-        // Other portals: show particles only if depth 0 AND not debug-disabled
-        // NOTE: Nested portal textures disabled due to screen-space UV glitches
-        // To re-enable rings: set p.border.visible = true
-        // To re-enable textures: set p.mesh.visible = (depth === 0)
-        p.mesh.visible = false;
-        p.border.visible = false;
-        const sparks = p.getSparkSystem();
-        if (sparks) sparks.visible = this.shouldRenderPortalParticlesInView(p, depth);
+        sparksVisible = this.shouldRenderPortalParticlesInView(p, depth);
       }
+      const sparks = p.getSparkSystem();
+      if (sparks && sparks.visible !== sparksVisible) sparks.visible = sparksVisible;
     }
 
     // Hide objects excluded from the destination portal's view
@@ -645,15 +683,6 @@ export class PortalRenderer {
     target.scissor.copy(this.scratchPrevScissor);
     target.viewport.copy(this.scratchPrevViewport);
     target.scissorTest = hadTargetScissorTest;
-
-    // Restore visibility for all portals (border hidden by default - particles create the visual)
-    for (const p of allPortalsList) {
-      p.mesh.visible = true;
-      p.border.visible = false;
-      const sparks = p.getSparkSystem();
-      // Respect the debug toggle - only restore visibility if particles are enabled
-      if (sparks) sparks.visible = p.areParticlesVisible();
-    }
 
     // Restore objects excluded from the destination portal's view
     dest.showExcludedObjects();
@@ -727,7 +756,8 @@ export class PortalRenderer {
     onAfterAllPortals?: () => void
   ): void {
     // Determine which portals are visible to main camera
-    const visiblePortals: Portal[] = [];
+    const visiblePortals = this.visiblePortalsScratch;
+    visiblePortals.length = 0;
     this.prepareMainFrustum();
     
     for (const portal of portals) {
@@ -749,7 +779,8 @@ export class PortalRenderer {
     const resolution = this.getStableAdaptiveResolution(visiblePortals.length);
     const atlasTiles = visiblePortals.length > 0
       ? this.preparePortalAtlas(visiblePortals, resolution)
-      : new Map<Portal, PortalAtlasTile>();
+      : this.atlasTileMap;
+    if (visiblePortals.length === 0) atlasTiles.clear();
 
     // PASS 1: Render ALL portals at depth 1 (geometry + rings, no particles/textures)
     // This creates textures for nested portal views
@@ -792,6 +823,10 @@ export class PortalRenderer {
       }
     }
 
+    // Hide portal surfaces once for the entire batch instead of restoring and
+    // re-hiding every portal around each individual render.
+    if (visiblePortals.length > 0) this.setPortalBatchGeometryVisible(portals, false);
+
     // PASS 2: Re-render portals visible to main camera at depth 0
     // Shows nested portal textures (from pass 1) and particles
     for (const portal of visiblePortals) {
@@ -801,6 +836,8 @@ export class PortalRenderer {
       
       this.renderPortal(portal, scene, resolution, portals, 0, atlasTiles.get(portal));
     }
+
+    if (visiblePortals.length > 0) this.setPortalBatchGeometryVisible(portals, true);
     
     // Restore resolution and scale for main scene render
     if (visiblePortals.length > 0) {
@@ -849,7 +886,8 @@ export class PortalRenderer {
     currentLevelId: number,
     includeDestinationFanOut = true
   ): void {
-    const portalsNeedingUpdates = new Set<Portal>();
+    const portalsNeedingUpdates = this.portalsNeedingParticleUpdates;
+    portalsNeedingUpdates.clear();
     this.prepareMainFrustum();
     
     for (const portal of portals) {
@@ -875,6 +913,19 @@ export class PortalRenderer {
     // Enable only relevant portals; freeze everything else.
     for (const portal of portals) {
       portal.setParticleUpdatesEnabled(portalsNeedingUpdates.has(portal));
+    }
+  }
+
+  private setPortalBatchGeometryVisible(portals: Portal[], visible: boolean): void {
+    for (const portal of portals) {
+      if (portal.mesh.visible !== visible) portal.mesh.visible = visible;
+      if (portal.border.visible) portal.border.visible = false;
+
+      if (visible) {
+        const sparks = portal.getSparkSystem();
+        const sparksVisible = portal.areParticlesVisible();
+        if (sparks && sparks.visible !== sparksVisible) sparks.visible = sparksVisible;
+      }
     }
   }
 
