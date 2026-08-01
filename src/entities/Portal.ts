@@ -1,7 +1,5 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { portalVertexShader, portalFragmentShader } from '../rendering/shaders';
-import { PORTAL_RES } from '../types';
 
 // Default portal dimensions
 const DEFAULT_PORTAL_RADIUS = 2;
@@ -48,16 +46,14 @@ export interface PortalOptions {
 }
 
 /**
- * Portal - Renders view through to destination portal with screen-space UVs
- * Supports seamless traversal with momentum preservation
+ * Portal geometry, effects, and traversal transform.
+ * Portal views are rendered directly by PortalRenderer through the stencil buffer.
  */
 export class Portal {
   mesh: THREE.Mesh;
   border: THREE.Mesh;
-  material: THREE.ShaderMaterial;
+  material: THREE.MeshBasicMaterial;
   camera: THREE.PerspectiveCamera;
-  renderTarget: THREE.WebGLRenderTarget;
-  private ownsRenderTarget = true;
   destination: Portal | null = null;
   color: number;
   levelId: number;
@@ -69,11 +65,6 @@ export class Portal {
   private expansionDistance: number = EXPANSION_DISTANCE;
   /** Expansion animation speed (lerp rate) */
   private expansionSpeed: number = 8;
-  /** Current render target dimensions */
-  private currentWidth: number = PORTAL_RES;
-  private currentHeight: number = PORTAL_RES;
-  /** Portal render target format (F16 by default, can be switched for perf testing) */
-  private renderTargetType: THREE.TextureDataType = THREE.HalfFloatType;
 
   // Physics
   private borderBody: RAPIER.RigidBody | null = null;
@@ -111,12 +102,6 @@ export class Portal {
   private particleUpdatesEnabled = true; // Skip CPU particle updates when portal not visible
   private particlesVisible = true; // Debug toggle for particles
   
-  // Fade-in effect when entering through a portal
-  private fadeOpacity = 1.0;
-  private fadeTarget = 1.0;
-  private isFading = false;
-  private static readonly FADE_SPEED = 3.0; // Fade duration ~0.33 seconds
-
   /**
    * Objects that should be hidden when rendering through this portal's view.
    * Used to prevent seeing back-face edges of nearby tron blocks through portals.
@@ -139,30 +124,11 @@ export class Portal {
     this.basePosition = position.clone();
     this.radius = options?.radius ?? DEFAULT_PORTAL_RADIUS;
 
-    // Create render target with 16-bit float precision to avoid banding.
-    // Keep portal RTs single-sample for performance; edge AA is handled by portal FXAA.
-    this.renderTarget = this.createRenderTarget(PORTAL_RES, PORTAL_RES);
-
-    // Screen-space shader material with opacity support for fade-in
-    // applyGamma: controls whether shader applies gamma correction
-    // - true: converts linear portal texture to sRGB (for direct-to-screen rendering)
-    // - false: outputs linear values (for post-processing pipeline where dither pass handles gamma)
-    this.material = new THREE.ShaderMaterial({
-      uniforms: {
-        portalTexture: { value: this.renderTarget.texture },
-        opacity: { value: 1.0 },
-        applyGamma: { value: true }, // Default matches postProcessing=false default
-        applyFXAA: { value: true },  // FXAA replaces MSAA for anti-aliasing
-        portalResolution: { value: new THREE.Vector2(PORTAL_RES, PORTAL_RES) },
-        portalUvTransform: { value: new THREE.Vector4(1, 1, 0, 0) },
-        portalUvClamp: { value: new THREE.Vector4(0, 0, 1, 1) },
-      },
-      vertexShader: portalVertexShader,
-      fragmentShader: portalFragmentShader,
+    // The surface itself is only geometry for the stencil mask. PortalRenderer
+    // supplies the mask material and hides this display material during rendering.
+    this.material = new THREE.MeshBasicMaterial({
+      colorWrite: false,
       side: THREE.DoubleSide,
-      // Fully opaque during normal play so a close portal can reject main-scene
-      // fragments behind it. Fade-in temporarily enables transparency.
-      transparent: false,
     });
 
     // Portal surface (passable - no collision)
@@ -170,9 +136,6 @@ export class Portal {
     this.mesh = new THREE.Mesh(geo, this.material);
     this.mesh.position.copy(position);
     this.mesh.rotation.copy(rotation);
-    // Draw early in the opaque pass; nearer geometry still wins the depth test,
-    // while geometry behind the portal avoids unnecessary shading.
-    this.mesh.renderOrder = -1;
     this.mesh.userData.isPortal = true; // Mark for grapple raycast to skip
     this.parent.add(this.mesh);
 
@@ -700,24 +663,6 @@ export class Portal {
     if (this.sparksEnabled) {
       this.updateSparks(dt);
     }
-    
-    // Update fade-in effect
-    if (this.isFading) {
-      this.fadeOpacity += (this.fadeTarget - this.fadeOpacity) * Math.min(1, Portal.FADE_SPEED * dt);
-      
-      // Check if fade is complete
-      if (Math.abs(this.fadeOpacity - this.fadeTarget) < 0.01) {
-        this.fadeOpacity = this.fadeTarget;
-        this.isFading = false;
-        if (this.fadeOpacity >= 1) {
-          this.material.transparent = false;
-          this.mesh.renderOrder = -1;
-        }
-      }
-      
-      // Apply opacity to material
-      this.material.uniforms.opacity.value = this.fadeOpacity;
-    }
   }
 
   private easeOutElastic(x: number): number {
@@ -927,26 +872,6 @@ export class Portal {
   }
 
   /**
-   * Start a fade-in effect (mesh fades from transparent to opaque)
-   * Used when entering through a portal to smooth the transition
-   */
-  startFadeIn(): void {
-    this.fadeOpacity = 0;
-    this.fadeTarget = 1;
-    this.isFading = true;
-    this.material.uniforms.opacity.value = 0;
-    this.material.transparent = true;
-    this.mesh.renderOrder = 0;
-  }
-
-  /**
-   * Check if the portal is currently fading
-   */
-  isFadingIn(): boolean {
-    return this.isFading;
-  }
-
-  /**
    * Remove portal from scene and physics world
    */
   dispose(_scene: THREE.Scene, world?: RAPIER.World): void {
@@ -960,7 +885,6 @@ export class Portal {
       world.removeRigidBody(this.borderBody);
     }
 
-    if (this.ownsRenderTarget) this.renderTarget.dispose();
     this.material.dispose();
     this.mesh.geometry.dispose();
     this.border.geometry.dispose();
@@ -990,129 +914,6 @@ export class Portal {
    */
   getCurrentScale(): number {
     return this.currentScale;
-  }
-
-  /**
-   * Set render target dimensions (for adaptive quality)
-   * Supports rectangular targets for native-res rendering (pixel-perfect, no resampling)
-   * Only resizes if the dimensions actually changed
-   */
-  setRenderResolution(width: number, height?: number): void {
-    const h = height ?? width; // Square if only one arg
-    if (this.currentWidth === width && this.currentHeight === h) return;
-    
-    this.currentWidth = width;
-    this.currentHeight = h;
-    
-    // Dispose old render target
-    if (this.ownsRenderTarget) this.renderTarget.dispose();
-    this.renderTarget = this.createRenderTarget(width, h);
-    this.ownsRenderTarget = true;
-    
-    // Update material references
-    this.material.uniforms.portalTexture.value = this.renderTarget.texture;
-    this.material.uniforms.portalResolution.value.set(width, h);
-  }
-
-  /**
-   * Ensure a cropped portal view fits without resizing for every pixel of motion.
-   * Targets grow in small buckets and are reused until a larger crop is required.
-   */
-  ensureRenderTargetCapacity(requiredWidth: number, requiredHeight: number, pixelPerfect: boolean): void {
-    const bucketSize = 64;
-    const width = Math.max(64, Math.ceil(requiredWidth / bucketSize) * bucketSize);
-    const height = Math.max(64, Math.ceil(requiredHeight / bucketSize) * bucketSize);
-    const nextWidth = Math.max(this.currentWidth, width);
-    const nextHeight = Math.max(this.currentHeight, height);
-
-    if (nextWidth !== this.currentWidth || nextHeight !== this.currentHeight) {
-      this.setRenderResolution(nextWidth, nextHeight);
-    }
-
-    const filter = pixelPerfect ? THREE.NearestFilter : THREE.LinearFilter;
-    if (this.renderTarget.texture.minFilter !== filter || this.renderTarget.texture.magFilter !== filter) {
-      this.renderTarget.texture.minFilter = filter;
-      this.renderTarget.texture.magFilter = filter;
-      this.renderTarget.texture.needsUpdate = true;
-    }
-  }
-
-  /** Map full-screen portal UVs into the active crop within the allocated target. */
-  setRenderCrop(
-    virtualWidth: number,
-    virtualHeight: number,
-    cropX: number,
-    cropY: number,
-    cropWidth: number,
-    cropHeight: number,
-    targetX = 0,
-    targetY = 0
-  ): void {
-    const targetWidth = this.renderTarget.width;
-    const targetHeight = this.renderTarget.height;
-    this.material.uniforms.portalResolution.value.set(targetWidth, targetHeight);
-    this.material.uniforms.portalUvTransform.value.set(
-      virtualWidth / targetWidth,
-      virtualHeight / targetHeight,
-      (targetX - cropX) / targetWidth,
-      (targetY - cropY) / targetHeight
-    );
-    this.material.uniforms.portalUvClamp.value.set(
-      (targetX + 0.5) / targetWidth,
-      (targetY + 0.5) / targetHeight,
-      (targetX + cropWidth - 0.5) / targetWidth,
-      (targetY + cropHeight - 0.5) / targetHeight
-    );
-  }
-
-  /** Use a renderer-owned atlas instead of retaining a per-portal target. */
-  useSharedRenderTarget(target: THREE.WebGLRenderTarget): void {
-    if (this.renderTarget === target) return;
-    if (this.ownsRenderTarget) this.renderTarget.dispose();
-    this.renderTarget = target;
-    this.ownsRenderTarget = false;
-    this.currentWidth = target.width;
-    this.currentHeight = target.height;
-    this.material.uniforms.portalTexture.value = target.texture;
-    this.material.uniforms.portalResolution.value.set(target.width, target.height);
-  }
-
-  /**
-   * Get current render target height (for resolution display)
-   */
-  getRenderResolution(): number {
-    return this.currentHeight;
-  }
-
-  /**
-   * Enable/disable FXAA on this portal's display shader
-   */
-  setFXAA(enabled: boolean): void {
-    this.material.uniforms.applyFXAA.value = enabled;
-  }
-
-  /**
-   * Set portal render target format (F16 or U8) for quality/perf tradeoff testing.
-   * Recreates the current RT dimensions only when the format changes.
-   */
-  setRenderTargetType(type: THREE.TextureDataType): void {
-    if (this.renderTargetType === type) return;
-    this.renderTargetType = type;
-
-    // The PortalRenderer owns and recreates shared atlas targets.
-    if (!this.ownsRenderTarget) return;
-
-    this.renderTarget.dispose();
-    this.renderTarget = this.createRenderTarget(this.currentWidth, this.currentHeight);
-    this.material.uniforms.portalTexture.value = this.renderTarget.texture;
-    this.material.uniforms.portalResolution.value.set(this.currentWidth, this.currentHeight);
-  }
-
-  /**
-   * Get current portal render target format.
-   */
-  getRenderTargetType(): THREE.TextureDataType {
-    return this.renderTargetType;
   }
 
   /**
@@ -1150,33 +951,6 @@ export class Portal {
    */
   areParticlesVisible(): boolean {
     return this.particlesVisible;
-  }
-
-  /**
-   * Create a portal render target with the currently selected format.
-   */
-  private createRenderTarget(width: number, height: number): THREE.WebGLRenderTarget {
-    // Native mode (rectangular): use NearestFilter for pixel-perfect 1:1 texel mapping.
-    // Non-native (square): use LinearFilter for smooth upscaling from lower resolution.
-    const isNative = width !== height;
-    const filter = isNative ? THREE.NearestFilter : THREE.LinearFilter;
-
-    // Keep single-sample for performance; portal shader FXAA handles edge smoothing.
-    return new THREE.WebGLRenderTarget(width, height, {
-      minFilter: filter,
-      magFilter: filter,
-      type: this.renderTargetType,
-      samples: 0,
-    });
-  }
-
-  /**
-   * Set whether the portal shader should apply gamma correction.
-   * - true: converts linear portal texture to sRGB (for direct-to-screen rendering)
-   * - false: outputs linear values (for post-processing pipeline)
-   */
-  setApplyGamma(apply: boolean): void {
-    this.material.uniforms.applyGamma.value = apply;
   }
 
   /**

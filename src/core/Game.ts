@@ -34,9 +34,10 @@ type SimBreakdownPhase =
   | 'other';
 
 type GPUTimingPhase =
-  | 'portalRender'
   | 'mainRender'
   | 'postProcess';
+
+type GPUFrameQueries = Partial<Record<GPUTimingPhase, WebGLQuery>>;
 
 const FRAME_AUDIT_PHASE_ORDER: FrameAuditPhase[] = [
   'frameBookkeeping',
@@ -84,7 +85,6 @@ const SIM_BREAKDOWN_META: Array<{
 ];
 
 const GPU_TIMING_PHASE_ORDER: GPUTimingPhase[] = [
-  'portalRender',
   'mainRender',
   'postProcess',
 ];
@@ -189,7 +189,6 @@ export class Game {
     postProcess: 0,
     total: 0,
     gpuTime: -1, // -1 means not available
-    gpuPortalRender: -1,
     gpuMainRender: -1,
     gpuPostProcess: -1,
   };
@@ -217,7 +216,6 @@ export class Game {
     postProcess: 0,
     total: 0,
     gpuTime: -1,
-    gpuPortalRender: -1,
     gpuMainRender: -1,
     gpuPostProcess: -1,
     drawCalls: 0,
@@ -237,8 +235,11 @@ export class Game {
     memoryMB: 0,
   };
   private showPerfStats = false;
+  private showDetailedPerfStats = false;
   private isStatsFrozen = false;
   private readonly hudLineBuffer: string[] = [];
+  private readonly hudLineNodes: Text[] = [];
+  private readonly hudLineValues: string[] = [];
 
   // Full requestAnimationFrame callback audit (end-to-end CPU breakdown)
   private frameAudit = {
@@ -289,8 +290,8 @@ export class Game {
 
   // GPU timing (EXT_disjoint_timer_query_webgl2)
   private gpuTimerExt: any = null;
-  private currentGPUFrameQueries: Partial<Record<GPUTimingPhase, WebGLQuery>> | null = null;
-  private pendingGPUFrameQueries: Array<Partial<Record<GPUTimingPhase, WebGLQuery>>> = [];
+  private currentGPUFrameQueries: GPUFrameQueries | null = null;
+  private pendingGPUFrameQueries: GPUFrameQueries[] = [];
   private activeGPUPhaseQuery: WebGLQuery | null = null;
   private activeGPUPhase: GPUTimingPhase | null = null;
   private gpuTimingAvailable = false;
@@ -301,17 +302,14 @@ export class Game {
     particles: true,       // Portal particle systems
     portalRenders: true,   // Portal view rendering
     halfFloat: true,       // Main render target HalfFloat (vs RGBA8)
-    portalHalfFloat: true, // Portal render targets HalfFloat (vs RGBA8)
     fxaa: true,            // FXAA anti-aliasing
     dither: true,          // Dithering pass
     debris: true,          // Level 3 floor debris (590+ objects!)
-    portalResUpdate: true, // Update LineMaterial resolutions during portal renders
     level3InPortal: true,  // Render Level 3 content when looking through portals
     level2InPortal: true,  // Render Level 2 content when looking through portals
     ditherPass: true,      // Render the dither pass (when false, skips it to isolate scene-to-texture cost)
     rawPassthrough: false, // Raw texture copy with no shader processing (isolates texture read cost)
     nearestFilter: false,  // Use Nearest filtering instead of Linear (1 texel vs 4 per sample)
-    portalGamma: true,     // Apply gamma correction in portal shader (debug: try false if portals look too bright)
   };
 
   // Anti-aliasing toggle (legacy, now use debugToggles.fxaa)
@@ -331,39 +329,29 @@ export class Game {
   ];
   private resolutionIndex = 6; // Default to 2x (will be set by quality)
 
-  // Portal resolution options (for debug 5 key). -1 = native screen resolution.
-  private readonly PORTAL_RES_OPTIONS = [256, 512, 1024, 2048, 4096, -1];
-  private portalResIndex = 5; // Default to Native (will be set by quality)
-  private portalResManualOverride = false; // True when user manually cycles
-
   // Quality presets
   private readonly QUALITY_PRESETS: Record<'low' | 'med' | 'high' | 'ultra', {
     resolutionScale: number;
-    maxPortalRes: number;
     throughPortalParticleUpdates: boolean;
     particleLoadScale: number;
   }> = {
     low: {
       resolutionScale: 1.0,
-      maxPortalRes: 1024,
       throughPortalParticleUpdates: false,
       particleLoadScale: 0.5,
     },
     med: {
       resolutionScale: 1.5,
-      maxPortalRes: 2048,
       throughPortalParticleUpdates: true,
       particleLoadScale: 0.75,
     },
     high: {
       resolutionScale: -1,
-      maxPortalRes: -1, // Native portal resolution
       throughPortalParticleUpdates: true,
       particleLoadScale: 0.8,
     },
     ultra: {
       resolutionScale: -1,
-      maxPortalRes: -1, // Native portal resolution
       throughPortalParticleUpdates: true,
       particleLoadScale: 1.0,
     },
@@ -425,7 +413,7 @@ export class Game {
     );
 
     // Create renderer
-    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, stencil: true });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.setPixelRatio(1);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -438,8 +426,9 @@ export class Game {
 
     // Get HUD elements
     this.hud = document.getElementById('hud')!;
-    // Use a single text node for cheaper per-frame updates than rebuilding HTML.
+    // Keep the exact preformatted layout while updating only lines whose values changed.
     this.hud.style.whiteSpace = 'pre';
+    this.hud.hidden = true;
     this.reticleIndicators = document.getElementById('reticle-indicators')!;
     this.slowdownBar = document.getElementById('slowdown-bar')!;
     this.slowdownBarFill = document.getElementById('slowdown-bar-fill')!;
@@ -486,17 +475,6 @@ export class Game {
     this.levelManager.processPendingLevelChanges(true); // Process immediately at init
     this.player.currentLevelId = 1;
 
-    // Connect portal renderer to level manager for line material resolution updates
-    // This ensures PerspectiveLineMaterial works correctly when rendering portal views
-    this.portalRenderer.setResolutionUpdateCallback((w, h) => this.levelManager.onResize(w, h));
-    // Also set minPixelWidthScale callback to ensure consistent line thickness
-    this.portalRenderer.setMinPixelWidthScaleCallback((scale) => this.levelManager.setMinPixelWidthScale(scale));
-
-    // Sync portal gamma mode with initial post-processing state
-    this.updatePortalGammaMode();
-    // Sync portal render target format (HalfFloat/U8) with debug toggle
-    this.updatePortalRenderTargetType();
-
     // Setup pause menu event listeners (after portalRenderer and levelManager are created)
     // This calls applyQuality which needs both to be initialized
     this.setupPauseMenu();
@@ -533,6 +511,7 @@ export class Game {
         minFilter: THREE.LinearFilter,
         magFilter: THREE.LinearFilter,
         type: THREE.HalfFloatType, // 16-bit float - no banding in intermediate storage
+        stencilBuffer: true,
       }
     );
 
@@ -575,6 +554,7 @@ export class Game {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       type: this.debugToggles.halfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      stencilBuffer: true,
     });
     
     // Update material reference
@@ -635,8 +615,6 @@ export class Game {
     // LineMaterial requires screen resolution for proper line width calculation
     this.levelManager.onResize(renderWidth, renderHeight);
     
-    // Update portal renderer's screen resolution for restoring after portal renders
-    this.portalRenderer.setScreenResolution(renderWidth, renderHeight);
   }
 
   /**
@@ -667,17 +645,6 @@ export class Game {
     // Apply resolution scale
     this.applyResolutionScale();
     
-    // Apply max portal resolution (unless manually overridden)
-    if (!this.portalResManualOverride) {
-      this.portalRenderer.clearManualResolution();
-      // Find the index matching the preset's max portal res
-      const presetResIndex = this.PORTAL_RES_OPTIONS.indexOf(preset.maxPortalRes);
-      if (presetResIndex !== -1) {
-        this.portalResIndex = presetResIndex;
-      }
-      this.portalRenderer.setMaxResolution(preset.maxPortalRes);
-    }
-
     // Apply quality-driven particle behavior.
     this.throughPortalParticleUpdates = preset.throughPortalParticleUpdates;
     this.portalParticleLoadScale = preset.particleLoadScale;
@@ -771,13 +738,11 @@ export class Game {
 
   private deleteGPUFrameQueries(
     gl: WebGL2RenderingContext,
-    frameQueries: Partial<Record<GPUTimingPhase, WebGLQuery>>,
+    frameQueries: GPUFrameQueries,
   ): void {
     for (const phase of GPU_TIMING_PHASE_ORDER) {
       const query = frameQueries[phase];
-      if (query) {
-        gl.deleteQuery(query);
-      }
+      if (query) gl.deleteQuery(query);
     }
   }
 
@@ -882,7 +847,6 @@ export class Game {
     if (disjoint) {
       this.clearAllGPUTimerQueries();
       this.perfStats.gpuTime = -1;
-      this.perfStats.gpuPortalRender = -1;
       this.perfStats.gpuMainRender = -1;
       this.perfStats.gpuPostProcess = -1;
       return;
@@ -902,7 +866,6 @@ export class Game {
 
       if (!allAvailable) break;
 
-      let portalMs = 0;
       let mainMs = 0;
       let postMs = 0;
 
@@ -912,16 +875,14 @@ export class Game {
 
         const timeNs = gl.getQueryParameter(query, gl.QUERY_RESULT) as number;
         const timeMs = timeNs / 1_000_000;
-        if (phase === 'portalRender') portalMs = timeMs;
-        else if (phase === 'mainRender') mainMs = timeMs;
+        if (phase === 'mainRender') mainMs = timeMs;
         else if (phase === 'postProcess') postMs = timeMs;
         gl.deleteQuery(query);
       }
 
-      this.perfStats.gpuPortalRender = portalMs;
       this.perfStats.gpuMainRender = mainMs;
       this.perfStats.gpuPostProcess = postMs;
-      this.perfStats.gpuTime = portalMs + mainMs + postMs;
+      this.perfStats.gpuTime = mainMs + postMs;
 
       this.pendingGPUFrameQueries.shift();
     }
@@ -1006,7 +967,6 @@ export class Game {
     this.perfDisplay.postProcess = this.perfStats.postProcess;
     this.perfDisplay.total = this.perfStats.total;
     this.perfDisplay.gpuTime = this.perfStats.gpuTime;
-    this.perfDisplay.gpuPortalRender = this.perfStats.gpuPortalRender;
     this.perfDisplay.gpuMainRender = this.perfStats.gpuMainRender;
     this.perfDisplay.gpuPostProcess = this.perfStats.gpuPostProcess;
     this.perfDisplay.drawCalls = info.render.calls;
@@ -1159,6 +1119,9 @@ export class Game {
     if (this.showPerfStats && this.input.wasKeyJustPressed('KeyF')) {
       this.setStatsFrozen(!this.isStatsFrozen);
     }
+    if (this.showPerfStats && this.input.wasKeyJustPressed('KeyH')) {
+      this.showDetailedPerfStats = !this.showDetailedPerfStats;
+    }
 
     // Toggle anti-aliasing with L key
     if (this.input.wasKeyJustPressed('KeyL')) {
@@ -1180,8 +1143,6 @@ export class Game {
     if (this.showPerfStats) {
       if (this.input.wasKeyJustPressed('Digit1')) {
         this.debugToggles.postProcessing = !this.debugToggles.postProcessing;
-        // Sync portal gamma mode - when post-processing is OFF, portals convert to sRGB themselves
-        this.updatePortalGammaMode();
       }
       if (this.input.wasKeyJustPressed('Digit2')) {
         this.debugToggles.particles = !this.debugToggles.particles;
@@ -1200,31 +1161,16 @@ export class Game {
       if (this.input.wasKeyJustPressed('Digit4')) {
         this.debugToggles.portalRenders = !this.debugToggles.portalRenders;
       }
-      // 5: Cycle portal render resolution
-      if (this.input.wasKeyJustPressed('Digit5')) {
-        this.portalResManualOverride = true;
-        this.portalResIndex = (this.portalResIndex + 1) % this.PORTAL_RES_OPTIONS.length;
-        this.portalRenderer.setManualResolution(this.PORTAL_RES_OPTIONS[this.portalResIndex]);
-      }
       // 6: Toggle HalfFloat render target
       if (this.input.wasKeyJustPressed('Digit6')) {
         this.debugToggles.halfFloat = !this.debugToggles.halfFloat;
         this.recreateRenderTarget();
       }
-      // H: Toggle portal render target format (F16/U8)
-      if (this.input.wasKeyJustPressed('KeyH')) {
-        this.debugToggles.portalHalfFloat = !this.debugToggles.portalHalfFloat;
-        this.updatePortalRenderTargetType();
-      }
-      // 7: Toggle FXAA (both dither pass and portal shader)
+      // 7: Toggle FXAA in the optional post-process pass
       if (this.input.wasKeyJustPressed('Digit7')) {
         this.debugToggles.fxaa = !this.debugToggles.fxaa;
         this.aaEnabled = this.debugToggles.fxaa;
         this.ditherMaterial.uniforms.aaEnabled.value = this.aaEnabled;
-        // Also toggle portal FXAA (replaces MSAA for anti-aliasing in portals)
-        for (const portal of this.levelManager.getAllPortals()) {
-          portal.setFXAA(this.debugToggles.fxaa);
-        }
       }
       // 8: Toggle dithering
       if (this.input.wasKeyJustPressed('Digit8')) {
@@ -1238,10 +1184,6 @@ export class Game {
         if (level3) {
           level3.setDebrisVisible(this.debugToggles.debris);
         }
-      }
-      // 0: Toggle LineMaterial resolution updates during portal renders
-      if (this.input.wasKeyJustPressed('Digit0')) {
-        this.debugToggles.portalResUpdate = !this.debugToggles.portalResUpdate;
       }
       // T: Toggle Level 3 in portal renders
       if (this.input.wasKeyJustPressed('KeyT')) {
@@ -1267,11 +1209,6 @@ export class Game {
         this.mainRenderTarget.texture.minFilter = filter;
         this.mainRenderTarget.texture.magFilter = filter;
         this.mainRenderTarget.texture.needsUpdate = true;
-      }
-      // G: Toggle portal gamma correction (debug for color consistency issues)
-      if (this.input.wasKeyJustPressed('KeyG')) {
-        this.debugToggles.portalGamma = !this.debugToggles.portalGamma;
-        this.updatePortalGammaMode();
       }
     }
 
@@ -1456,66 +1393,47 @@ export class Game {
     this.beginGPUFrameTiming();
     this.closeFramePhase('renderSetup');
 
-    // Render portal views with level culling
-    // Each portal only renders its destination level for GPU efficiency
-    t0 = performance.now();
-    this.startGPUTimerPhase('portalRender');
-    if (this.debugToggles.portalRenders) {
-      // Filter portals based on debug toggles - skip rendering certain destinations
-      const filteredPortals = allPortals.filter(p => {
-        if (!p.destination) return true;
-        const destLevel = p.destination.levelId;
-        if (destLevel === 3 && !this.debugToggles.level3InPortal) return false;
-        if (destLevel === 2 && !this.debugToggles.level2InPortal) return false;
-        return true;
-      });
-      
-      // Temporarily disable resolution/scale callbacks if toggle is off
-      const resCallback = this.debugToggles.portalResUpdate 
-        ? (w: number, h: number) => this.levelManager.onResize(w, h)
-        : null;
-      const scaleCallback = this.debugToggles.portalResUpdate
-        ? (scale: number) => this.levelManager.setMinPixelWidthScale(scale)
-        : null;
-      this.portalRenderer.setResolutionUpdateCallback(resCallback!);
-      this.portalRenderer.setMinPixelWidthScaleCallback(scaleCallback!);
-      
-      this.portalRenderer.renderAll(
-        filteredPortals, 
-        this.scene,
-        this.player.currentLevelId,
-        // Before each portal render: show only the destination level and set grapple visibility
-        (sourcePortal: Portal, destLevelId: number) => {
-          this.levelManager.showOnlyLevel(destLevelId, false); // Don't touch portal visibility (handled by renderPortal)
-          // Show grapple segments that go through this portal
-          this.grappleSystem.setPortalRenderMode(sourcePortal);
-        },
-        // After all portal renders: restore grapple to main render mode
-        () => {
-          this.grappleSystem.setMainRenderMode();
-        }
-      );
-      
-      // Restore callbacks
-      this.portalRenderer.setResolutionUpdateCallback((w, h) => this.levelManager.onResize(w, h));
-      this.portalRenderer.setMinPixelWidthScaleCallback((scale) => this.levelManager.setMinPixelWidthScale(scale));
-    }
-    this.endGPUTimerPhase();
-    this.perfStats.portalRender = performance.now() - t0;
+    const filteredPortals = allPortals.filter(p => {
+      if (!p.destination) return true;
+      const destLevel = p.destination.levelId;
+      if (destLevel === 3 && !this.debugToggles.level3InPortal) return false;
+      if (destLevel === 2 && !this.debugToggles.level2InPortal) return false;
+      return true;
+    });
+    // Direct stencil portals are rendered as part of the main framebuffer pass.
+    this.perfStats.portalRender = 0;
     this.closeFramePhase('portalRender');
 
     // Render main view - show only current level
     t0 = performance.now();
-    this.startGPUTimerPhase('mainRender');
     this.levelManager.showOnlyLevel(this.player.currentLevelId);
-    
+
     // Render scene to offscreen target (or directly to screen if post-processing disabled)
     if (this.debugToggles.postProcessing) {
       this.renderer.setRenderTarget(this.mainRenderTarget);
     } else {
       this.renderer.setRenderTarget(null);
     }
-    this.renderer.render(this.scene, this.camera);
+    this.startGPUTimerPhase('mainRender');
+    if (this.debugToggles.portalRenders) {
+      this.portalRenderer.renderDirectAll(
+        filteredPortals,
+        this.scene,
+        this.player.currentLevelId,
+        (sourcePortal: Portal, destLevelId: number) => {
+          // Direct stencil rendering hides portal surfaces individually, so the
+          // destination portal root can remain enabled for through-portal sparks.
+          this.levelManager.showOnlyLevel(destLevelId, true);
+          this.grappleSystem.setPortalRenderMode(sourcePortal);
+        },
+        () => {
+          this.grappleSystem.setMainRenderMode();
+          this.levelManager.showOnlyLevel(this.player.currentLevelId);
+        }
+      );
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
     this.endGPUTimerPhase();
     this.perfStats.mainRender = performance.now() - t0;
     this.closeFramePhase('mainRender');
@@ -1568,19 +1486,11 @@ export class Game {
     // Process any pending level changes AFTER physics step
     // This prevents modifying physics world during step
     t0 = performance.now();
-    if (this.levelManager.processPendingLevelChanges()) {
-      // Sync gamma mode for any new portals from loaded levels
-      this.updatePortalGammaMode();
-      this.updatePortalRenderTargetType();
-    }
+    this.levelManager.processPendingLevelChanges();
 
     // Stream pending level build steps with a fixed frame budget.
     // Running this on the simulation clock keeps work stable across render FPS.
-    if (this.levelManager.updateStreamingLoads(this.LEVEL_STREAM_BUDGET_MS)) {
-      // Re-sync gamma for portals that finished streaming this tick
-      this.updatePortalGammaMode();
-      this.updatePortalRenderTargetType();
-    }
+    this.levelManager.updateStreamingLoads(this.LEVEL_STREAM_BUDGET_MS);
     const levelStreamingMs = performance.now() - t0;
     this.simBreakdown.levelStreaming += levelStreamingMs;
     stepCategorizedMs += levelStreamingMs;
@@ -1954,17 +1864,6 @@ export class Game {
         // Check for slowdown tutorial trigger in Level 3 (halfway point)
         this.checkSlowdownTutorial();
 
-        // Trigger fade-in effect for portal meshes (except the portal pair we just used)
-        // portal = entrance (what we walked into)
-        // portal.destination = exit (where we came out, now behind us)
-        // Neither the exit NOR the entrance should fade - they're a linked pair
-        // Without this, walking backwards after teleport shows entrance fading through exit
-        for (const p of portals) {
-          if (p !== portal && p !== portal.destination) {
-            p.startFadeIn();
-          }
-        }
-
         break;
       }
     }
@@ -2290,6 +2189,31 @@ export class Game {
     }, fadeDelayMs);
   }
 
+  private updatePerfHUDLines(lines: string[]): void {
+    if (this.hudLineNodes.length !== lines.length) {
+      const fragment = document.createDocumentFragment();
+      this.hudLineNodes.length = 0;
+      this.hudLineValues.length = 0;
+
+      for (let i = 0; i < lines.length; i++) {
+        const lineNode = document.createTextNode(lines[i]);
+        this.hudLineNodes.push(lineNode);
+        this.hudLineValues.push(lines[i]);
+        fragment.appendChild(lineNode);
+        if (i < lines.length - 1) fragment.appendChild(document.createElement('br'));
+      }
+
+      this.hud.replaceChildren(fragment);
+      return;
+    }
+
+    for (let i = 0; i < lines.length; i++) {
+      if (this.hudLineValues[i] === lines[i]) continue;
+      this.hudLineValues[i] = lines[i];
+      this.hudLineNodes[i].data = lines[i];
+    }
+  }
+
   private updateHUD(): void {
     // Debug overlay - hidden by default, toggle with P
     if (this.showPerfStats) {
@@ -2306,6 +2230,9 @@ export class Game {
           const val = Math.abs(n) < 0.005 ? 0 : n;
           return val.toFixed(decimals);
         };
+        const fmtMs = (n: number, decimals = 2) => `${n.toFixed(decimals).padStart(7)}ms`;
+        const fmtGpuMs = (n: number) => n >= 0 ? fmtMs(n) : `${'N/A'.padStart(7)}  `;
+        const fmtPct = (n: number, decimals = 0) => `${n.toFixed(decimals).padStart(5)}%`;
 
         const grappleStatus = !this.isGrappleUnlocked
           ? 'LOCKED'
@@ -2327,15 +2254,10 @@ export class Game {
         const resScale = this.RESOLUTION_OPTIONS[this.resolutionIndex].label;
         const qualityLabel = this.currentQuality.charAt(0).toUpperCase() + this.currentQuality.slice(1);
         const perf = this.perfDisplay;
-        const gpuTimeStr = perf.gpuTime >= 0 ? `${perf.gpuTime.toFixed(2)}ms` : 'N/A';
-        const gpuPortalStr = perf.gpuPortalRender >= 0 ? `${perf.gpuPortalRender.toFixed(2)}ms` : 'N/A';
-        const gpuMainStr = perf.gpuMainRender >= 0 ? `${perf.gpuMainRender.toFixed(2)}ms` : 'N/A';
-        const gpuPostStr = perf.gpuPostProcess >= 0 ? `${perf.gpuPostProcess.toFixed(2)}ms` : 'N/A';
-        const actualFrameTime = this.fps > 0 ? (1000 / this.fps).toFixed(2) : '?';
-        const portalResValue = this.PORTAL_RES_OPTIONS[this.portalResIndex];
-        const portalRes = portalResValue === -1 ? 'Native' : String(portalResValue);
-        const portalResOverride = this.portalResManualOverride ? ' (manual)' : '';
-        const portalRTFormat = this.debugToggles.portalHalfFloat ? 'F16' : 'U8';
+        const gpuTimeStr = fmtGpuMs(perf.gpuTime);
+        const gpuMainStr = fmtGpuMs(perf.gpuMainRender);
+        const gpuPostStr = fmtGpuMs(perf.gpuPostProcess);
+        const actualFrameTime = this.fps > 0 ? fmtMs(1000 / this.fps) : `${'?'.padStart(7)}  `;
         const toggleStatus = (on: boolean) => (on ? 'ON' : 'OFF');
         const portalParticleLoad = `${Math.round(this.portalParticleLoadScale * 100)}%`;
         const throughPortalParticleStatus = toggleStatus(this.throughPortalParticleUpdates);
@@ -2344,17 +2266,10 @@ export class Game {
         const canvasH = window.innerHeight;
         const dpr = window.devicePixelRatio;
         const currentDpr = this.getCurrentPixelRatio();
-        const msPerMpx = rt.megapixels > 0 && perf.gpuTime >= 0 ? (perf.gpuTime / rt.megapixels).toFixed(2) : 'N/A';
         const audit = this.frameAuditDisplay;
-        const statsFreezeHint = this.isStatsFrozen ? 'F: Resume Stats' : 'F: Pause Stats';
+        const statsFreezeHint = this.isStatsFrozen ? 'F Resume' : 'F Freeze';
         const frameRateLabel = this.frameRateCap !== null ? `${this.frameRateCap}` : 'Unlocked';
         const frameBudgetMs = this.frameRateCap !== null ? (1000 / this.frameRateCap) : null;
-        const cpuBudgetDelta = frameBudgetMs !== null ? (audit.callbackCpuMs - frameBudgetMs) : 0;
-        const cpuBudgetLabel = frameBudgetMs !== null
-          ? (cpuBudgetDelta <= 0
-              ? `${Math.abs(cpuBudgetDelta).toFixed(2)}ms headroom`
-              : `${cpuBudgetDelta.toFixed(2)}ms over`)
-          : 'No CPU frame cap';
         const budgetPctRaw = frameBudgetMs !== null && frameBudgetMs > 0
           ? (audit.callbackCpuMs / frameBudgetMs) * 100
           : 0;
@@ -2366,69 +2281,71 @@ export class Game {
           simTotalMs += this.simBreakdownDisplay[meta.key];
         }
 
-        lines.push(`P to hide debug | ${statsFreezeHint} | L: AA | R: Res | V: Fly ${toggleStatus(this.freeFlyEnabled)}`);
-        lines.push('');
-        lines.push(`FPS: ${this.fps} | Cap: ${frameRateLabel} | Position: (${fmt(pos.x, 1)}, ${fmt(pos.y, 1)}, ${fmt(pos.z, 1)}) | Quality: ${qualityLabel} | Res: ${resScale}`);
-        lines.push(`Velocity: (${fmt(vel.x, 2)}, ${fmt(vel.y, 2)}, ${fmt(vel.z, 2)}) | Speed: ${speed}`);
-        lines.push(`Current Level: ${this.player.currentLevelId} | Grapple: ${grappleStatus} | Fly: ${this.freeFlyEnabled ? 'ON' : 'OFF'}`);
-        lines.push(`Loaded Levels: [${loadedLevels}]`);
-        if (level0Line) {
-          lines.push(level0Line);
-        }
-        lines.push('');
-        lines.push('== PERFORMANCE ==');
-        lines.push(`CPU Frame: ${audit.callbackCpuMs.toFixed(2)}ms | GPU: ${gpuTimeStr} | Actual: ${actualFrameTime}ms`);
-        lines.push(`Physics: ${perf.physics.toFixed(2)}ms | Particles: ${perf.particles.toFixed(2)}ms`);
-        lines.push(`Portal Render: ${perf.portalRender.toFixed(2)}ms | Main: ${perf.mainRender.toFixed(2)}ms | Post: ${perf.postProcess.toFixed(2)}ms`);
-        lines.push(`GPU Render: Portal ${gpuPortalStr} | Main ${gpuMainStr} | Post ${gpuPostStr}`);
-        if (frameBudgetMs !== null) {
-          lines.push(`Frame Budget (${this.frameRateCap} FPS): ${audit.callbackCpuMs.toFixed(2)}ms / ${frameBudgetMs.toFixed(2)}ms (${budgetPct.toFixed(1)}%)`);
-        } else {
-          lines.push('Frame Budget (Unlocked): N/A');
-        }
-        lines.push(`${cpuBudgetLabel} | Accounted ${audit.accountedMs.toFixed(2)}ms | Unaccounted ${audit.unaccountedMs.toFixed(3)}ms (${unaccountedPct.toFixed(1)}%)`);
-        lines.push(`Frame Composition: Sim Steps ${audit.simSteps} | rAF ${audit.frameIntervalMs.toFixed(2)}ms | Wait ${audit.preCallbackWaitMs.toFixed(2)}ms`);
-        for (const meta of FRAME_AUDIT_PHASE_META) {
-          const ms = audit.phases[meta.key];
-          const pct = audit.callbackCpuMs > 0 ? (ms / audit.callbackCpuMs) * 100 : 0;
-          lines.push(`  ${meta.shortLabel}: ${ms.toFixed(2)}ms (${pct.toFixed(0)}%)`);
-        }
-        lines.push(`  Unacct: ${audit.unaccountedMs.toFixed(3)}ms (${unaccountedPct.toFixed(0)}%)`);
-        lines.push(`Sim Breakdown: ${simTotalMs.toFixed(2)}ms total`);
-        for (const meta of SIM_BREAKDOWN_META) {
-          const ms = this.simBreakdownDisplay[meta.key];
-          const pct = simTotalMs > 0 ? (ms / simTotalMs) * 100 : 0;
-          lines.push(`  ${meta.shortLabel}: ${ms.toFixed(2)}ms (${pct.toFixed(0)}%)`);
-        }
-        lines.push(`Draw Calls: ${perf.drawCalls} | Triangles: ${(perf.triangles / 1000).toFixed(1)}k | Textures: ${perf.textures} | LineMats: ${perf.lineMaterialCount}`);
-        lines.push(`Portals: ${perf.portalTotal} total, ${perf.portalVisible} visible | Max Res: ${portalRes}${portalResOverride} | Portal RT: ${portalRTFormat}`);
-        lines.push(`Portal Particles: ${portalParticleLoad} load | Through-Portal Sim: ${throughPortalParticleStatus}`);
-        lines.push('');
-        lines.push('== RENDER TARGET ==');
-        lines.push(`Canvas: ${canvasW}x${canvasH} | DPR: ${dpr.toFixed(2)} (using ${currentDpr.toFixed(2)})`);
-        lines.push(`RT Size: ${rt.width}x${rt.height} = ${rt.megapixels.toFixed(2)}MP | Format: ${this.debugToggles.halfFloat ? 'F16' : 'U8'} (${rt.memoryMB.toFixed(1)}MB)`);
-        lines.push(`ms/MP: ${msPerMpx} (should be constant if scaling linearly)`);
-        lines.push('');
-        lines.push('== DEBUG TOGGLES ==');
-        lines.push(`1: Post-Process ${toggleStatus(this.debugToggles.postProcessing)} | 2: Particles ${toggleStatus(this.debugToggles.particles)}`);
-        lines.push(`4: Portal Renders ${toggleStatus(this.debugToggles.portalRenders)}`);
-        lines.push(`5: Portal Res (${portalRes}) | 6: MainRT F16 ${toggleStatus(this.debugToggles.halfFloat)} | H: PortalRT F16 ${toggleStatus(this.debugToggles.portalHalfFloat)}`);
-        lines.push(`7: FXAA ${toggleStatus(this.debugToggles.fxaa)} | 8: Dither ${toggleStatus(this.debugToggles.dither)}`);
-        lines.push(`9: L3 Debris ${toggleStatus(this.debugToggles.debris)} | 0: Portal ResUpd ${toggleStatus(this.debugToggles.portalResUpdate)}`);
-        lines.push(`T: L3 in Portal ${toggleStatus(this.debugToggles.level3InPortal)} | Y: L2 in Portal ${toggleStatus(this.debugToggles.level2InPortal)}`);
-        lines.push(`U: DitherPass ${toggleStatus(this.debugToggles.ditherPass)} (OFF = scene-to-texture only)`);
-        lines.push(`I: RawPass ${toggleStatus(this.debugToggles.rawPassthrough)} | O: NearestFilter ${toggleStatus(this.debugToggles.nearestFilter)} (1 vs 4 texel fetches)`);
-        lines.push(`G: PortalGamma ${toggleStatus(this.debugToggles.portalGamma)} (try OFF if portals look too bright)`);
+        const overrides: string[] = [];
+        if (this.debugToggles.postProcessing) overrides.push('Post ON');
+        if (!this.debugToggles.particles) overrides.push('Particles OFF');
+        if (!this.debugToggles.portalRenders) overrides.push('Portals OFF');
+        if (!this.debugToggles.halfFloat) overrides.push('MainRT U8');
+        if (!this.aaEnabled) overrides.push('AA OFF');
+        if (!this.debugToggles.dither) overrides.push('Dither OFF');
+        if (!this.debugToggles.debris) overrides.push('Debris OFF');
+        if (!this.debugToggles.level3InPortal) overrides.push('L3 portal OFF');
+        if (!this.debugToggles.level2InPortal) overrides.push('L2 portal OFF');
+        if (!this.debugToggles.ditherPass) overrides.push('Dither pass OFF');
+        if (this.debugToggles.rawPassthrough) overrides.push('Raw pass');
+        if (this.debugToggles.nearestFilter) overrides.push('Nearest');
+        const overrideText = overrides.length > 0 ? overrides.join(', ') : 'none';
 
-        const hudText = lines.join('\n');
-        if (hudText !== this.hud.textContent) {
-          this.hud.textContent = hudText;
+        lines.push(`P Hide | H ${this.showDetailedPerfStats ? 'Compact' : 'Details'} | ${statsFreezeHint} | L AA | R Res | V Fly`);
+        lines.push(`FPS ${String(this.fps).padStart(3)}/${frameRateLabel.padEnd(8)}  Frame ${actualFrameTime}  CPU ${fmtMs(audit.callbackCpuMs)}  GPU ${gpuTimeStr}`);
+        lines.push(`Level ${this.player.currentLevelId}  ${qualityLabel}/${resScale}  Portals ${perf.portalVisible}/${perf.portalTotal}  Draws ${perf.drawCalls} / ${(perf.triangles / 1000).toFixed(1)}k tris`);
+        lines.push(`CPU  Sim ${fmtMs(simTotalMs)}  Render ${fmtMs(perf.mainRender + perf.postProcess)}  HUD ${fmtMs(audit.phases.perfHud + audit.phases.gameHud)}`);
+        lines.push(`GPU  Main ${gpuMainStr}  Post ${gpuPostStr}`);
+        lines.push(`Pos ${fmt(pos.x, 1)},${fmt(pos.y, 1)},${fmt(pos.z, 1)}  Speed ${speed}  Grapple ${grappleStatus}  Fly ${toggleStatus(this.freeFlyEnabled)}`);
+        lines.push(`Overrides: ${overrideText}`);
+        if (level0Line) lines.push(level0Line);
+
+        if (this.showDetailedPerfStats) {
+          lines.push('');
+          lines.push(`Loaded [${loadedLevels}]  Velocity ${fmt(vel.x, 2)},${fmt(vel.y, 2)},${fmt(vel.z, 2)}  Sim steps ${audit.simSteps}`);
+          if (frameBudgetMs !== null) {
+            lines.push(`CPU budget ${fmtMs(audit.callbackCpuMs)} / ${fmtMs(frameBudgetMs)} (${fmtPct(budgetPct, 1)})  Accounted ${fmtMs(audit.accountedMs)}  Unaccounted ${fmtMs(audit.unaccountedMs, 3)} (${fmtPct(unaccountedPct, 1)})`);
+          }
+          lines.push(`rAF ${fmtMs(audit.frameIntervalMs)}  Wait ${fmtMs(audit.preCallbackWaitMs)}  Physics ${fmtMs(perf.physics)}  Particles ${fmtMs(perf.particles)}`);
+          lines.push('');
+          lines.push('FRAME PHASES                         │ SIMULATION');
+          const detailRows = Math.max(FRAME_AUDIT_PHASE_META.length, SIM_BREAKDOWN_META.length);
+          for (let i = 0; i < detailRows; i++) {
+            const frameMeta = FRAME_AUDIT_PHASE_META[i];
+            const simMeta = SIM_BREAKDOWN_META[i];
+            let frameText = '';
+            let simText = '';
+            if (frameMeta) {
+              const ms = audit.phases[frameMeta.key];
+              const pct = audit.callbackCpuMs > 0 ? (ms / audit.callbackCpuMs) * 100 : 0;
+              frameText = `${frameMeta.shortLabel.padEnd(8)} ${fmtMs(ms)} ${fmtPct(pct)}`;
+            }
+            if (simMeta) {
+              const ms = this.simBreakdownDisplay[simMeta.key];
+              const pct = simTotalMs > 0 ? (ms / simTotalMs) * 100 : 0;
+              simText = `${simMeta.shortLabel.padEnd(8)} ${fmtMs(ms)} ${fmtPct(pct)}`;
+            }
+            lines.push(`${frameText.padEnd(36)} │ ${simText}`);
+          }
+          lines.push(`${'Unacct'.padEnd(8)} ${fmtMs(audit.unaccountedMs, 3)} ${fmtPct(unaccountedPct)}`);
+          lines.push('');
+          lines.push(`Canvas ${canvasW}x${canvasH}  DPR ${dpr.toFixed(2)}/${currentDpr.toFixed(2)}  RT ${rt.width}x${rt.height} ${rt.megapixels.toFixed(2)}MP ${this.debugToggles.halfFloat ? 'F16' : 'U8'} ${rt.memoryMB.toFixed(1)}MB`);
+          lines.push(`Textures ${perf.textures}  Portal particles ${portalParticleLoad}  Through-portal sim ${throughPortalParticleStatus}`);
+          lines.push('');
+          lines.push('HOTKEYS  1 Post  2 Particles  4 Portals  6 MainRT  7 AA  8 Dither  9 Debris');
+          lines.push('         T L3 portal  Y L2 portal  U Dither pass  I Raw pass  O Filtering');
         }
+
+        this.updatePerfHUDLines(lines);
       }
+      this.hud.hidden = false;
     } else {
-      if (this.hud.textContent !== '') {
-        this.hud.textContent = '';
-      }
+      this.hud.hidden = true;
     }
     this.closeFramePhase('perfHud');
     
@@ -2472,33 +2389,6 @@ export class Game {
    */
   getAllPortals(): Portal[] {
     return this.levelManager.getAllPortals();
-  }
-
-  /**
-   * Sync portal gamma mode with post-processing state.
-   * Portal textures are always LINEAR (render targets don't apply outputColorSpace).
-   * - When post-processing is OFF: portals convert to sRGB (built-in materials do this via Three.js)
-   * - When post-processing is ON: portals output linear (dither pass handles conversion)
-   * The portalGamma debug toggle can override this for testing.
-   */
-  private updatePortalGammaMode(): void {
-    // When post-processing is OFF, portals need gamma unless debug toggle disables it
-    // When post-processing is ON, portals output linear (dither handles gamma)
-    const applyGamma = !this.debugToggles.postProcessing && this.debugToggles.portalGamma;
-    for (const portal of this.levelManager.getAllPortals()) {
-      portal.setApplyGamma(applyGamma);
-    }
-  }
-
-  /**
-   * Sync portal render target format across all active portals.
-   * Useful for A/B testing portal quality/perf (F16 vs U8) across all portal resolutions.
-   */
-  private updatePortalRenderTargetType(): void {
-    const type = this.debugToggles.portalHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType;
-    for (const portal of this.levelManager.getAllPortals()) {
-      portal.setRenderTargetType(type);
-    }
   }
 
   /**
