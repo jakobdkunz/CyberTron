@@ -127,7 +127,9 @@ const FINISH_ARM_BEAT = FINISH_LANDING_BEAT - 2 - APPEARANCE_DURATION_BEATS;
 // Larger follow factors read as farther away: they retain less relative motion
 // against the player. Layering these values creates depth while keeping the
 // long course inside the finite background geometry.
-const SKY_FOLLOW_FACTOR = 0.88;
+// The shader sphere is the infinite-color layer and must remain centered on
+// the player; finite stars and the planet provide the translational parallax.
+const SKY_FOLLOW_FACTOR = 1;
 const FAR_STAR_FOLLOW_FACTOR = 0.68;
 const NEAR_STAR_FOLLOW_FACTOR = 0.46;
 const PLANET_FOLLOW_FACTOR = 0.22;
