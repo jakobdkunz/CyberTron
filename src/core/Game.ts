@@ -6,10 +6,21 @@ import { Player } from '../entities/Player';
 import { Portal } from '../entities/Portal';
 import { PortalRenderer } from '../rendering/PortalRenderer';
 import { GrappleSystem } from '../systems/GrappleSystem';
+import { RhythmLatencyLab } from '../systems/RhythmLatencyLab';
+import { LatencyCompensationController } from '../systems/LatencyCompensationController';
+import { LocalRhythmTrack } from '../systems/LocalRhythmTrack';
 import { Level0 } from '../levels/Level0';
 import { Level1 } from '../levels/Level1';
 import { Level2 } from '../levels/Level2';
 import { Level3 } from '../levels/Level3';
+import {
+  KARMA_BPM,
+  KARMA_BEAT_OFFSET_SECONDS,
+  KARMA_LEVEL_ID,
+  KARMA_MOVEMENT_SPEED_CAP,
+  KARMA_RECOVERY_JUMP_SPEED,
+  Level4,
+} from '../levels/Level4';
 import { GRAVITY, PLAYER_HEIGHT, LEVEL_SPACING } from '../types';
 import { ditherVertexShader, ditherFragmentShader } from '../rendering/shaders';
 
@@ -103,6 +114,9 @@ export class Game {
   levelManager: LevelManager;
   portalRenderer: PortalRenderer;
   grappleSystem: GrappleSystem;
+  rhythmLatencyLab: RhythmLatencyLab;
+  latencyCompensation: LatencyCompensationController;
+  karmaTrack: LocalRhythmTrack;
   
   private hud: HTMLElement;
   private reticleIndicators: HTMLElement;
@@ -165,6 +179,7 @@ export class Game {
   private readonly FIXED_STEP = 1 / 60;
   private readonly MAX_FRAME_DELTA_SEC = 0.25;
   private readonly MAX_SIM_STEPS = 8;
+  private readonly karmaViewDirection = new THREE.Vector3();
   private simulationAccumulator = 0;
 
   // FPS tracking
@@ -377,6 +392,9 @@ export class Game {
     this.levelManager = null!;
     this.portalRenderer = null!;
     this.grappleSystem = null!;
+    this.rhythmLatencyLab = null!;
+    this.latencyCompensation = null!;
+    this.karmaTrack = null!;
     this.hud = null!;
     this.reticleIndicators = null!;
     this.slowdownBar = null!;
@@ -453,6 +471,12 @@ export class Game {
     // Setup input
     this.input = new InputManager();
     this.input.setup(this.renderer.domElement);
+    this.latencyCompensation = new LatencyCompensationController();
+    this.rhythmLatencyLab = new RhythmLatencyLab(this.latencyCompensation);
+    this.karmaTrack = new LocalRhythmTrack('/Audio/Karma.mp3', this.latencyCompensation);
+    void this.karmaTrack.preload().catch((error) => {
+      console.error('Unable to preload the local Karma prototype track', error);
+    });
 
     // Create player - spawn in hallway facing the Level 2 portal
     // Level 1's origin is at (1 * LEVEL_SPACING, 0, 0)
@@ -1072,6 +1096,9 @@ export class Game {
     requestAnimationFrame(this.animate);
 
     const now = performance.now();
+    // Run the A/V sync lab from the raw presentation clock so frame limiting,
+    // gameplay pause, and simulation slowdown cannot skew its measurements.
+    this.updateRhythmLatencyLab(now);
     const rafDelta = now - this.lastRAFCallbackTime;
     this.lastRAFCallbackTime = now;
     if (this.frameRateCap !== null) {
@@ -1252,7 +1279,7 @@ export class Game {
     // Track Level 5 key presses (processed after physics)
     const level5AddPressed = this.input.wasKeyJustPressed('Equal');
     const level5RemovePressed = this.input.wasKeyJustPressed('Minus');
-    const level5ToggleShrinkPressed = this.input.wasKeyJustPressed('KeyK');
+    const level5ToggleShrinkPressed = this.input.wasKeyJustPressed('KeyM');
 
     // Check for first player movement (tutorial)
     if (!this.hasPlayerMoved) {
@@ -1475,6 +1502,20 @@ export class Game {
     const stepStart = performance.now();
     let stepCategorizedMs = 0;
 
+    const inKarmaPrototype = this.player.currentLevelId === KARMA_LEVEL_ID;
+    this.player.setMovementSpeedCap(inKarmaPrototype ? KARMA_MOVEMENT_SPEED_CAP : null);
+    this.player.setJumpLaunchAssistSpeed(inKarmaPrototype ? KARMA_RECOVERY_JUMP_SPEED : null);
+    const karmaLevel = inKarmaPrototype
+      ? this.levelManager.getLevel<Level4>(KARMA_LEVEL_ID)
+      : null;
+    const karmaSongTime = inKarmaPrototype
+      ? this.karmaTrack.getPresentationTime(performance.now())
+      : null;
+    this.player.setRhythmAirStepAvailable(
+      karmaSongTime !== null
+        && (karmaLevel?.canUseBurstAirStep(karmaSongTime, this.player.position) ?? false),
+    );
+
     // Physics timing
     let t0 = performance.now();
     this.world.step();
@@ -1529,6 +1570,11 @@ export class Game {
     } else {
       // NORMAL: Use character controller physics
       this.player.update(dt, timeScale);
+    }
+
+    if (inKarmaPrototype) {
+      this.checkKarmaStartLine();
+      this.updateKarmaPrototype();
     }
 
     // Check death plane (fade out / respawn) unless free-fly is active.
@@ -1758,6 +1804,10 @@ export class Game {
 
       // Respawn player
       this.player.respawnAt(respawnPosition, respawnYaw);
+
+      if (respawnLevelId === KARMA_LEVEL_ID) {
+        this.prepareKarmaPrototype();
+      }
       
       // Update current level if respawning to a different level
       if (respawnLevelId !== this.player.currentLevelId) {
@@ -1851,6 +1901,7 @@ export class Game {
 
         // Update current level if portal leads to different level
         if (portal.destination && portal.destination.levelId !== this.player.currentLevelId) {
+          const previousLevelId = this.player.currentLevelId;
           const newLevelId = portal.destination.levelId;
           this.player.currentLevelId = newLevelId;
 
@@ -1858,6 +1909,9 @@ export class Game {
           this.levelManager.ensureAdjacentLevelsLoaded(newLevelId);
           this.levelManager.processPendingLevelChanges();
           this.rebaseWorldToLevel(newLevelId);
+
+          if (previousLevelId === KARMA_LEVEL_ID) this.karmaTrack.stop();
+          if (newLevelId === KARMA_LEVEL_ID) this.prepareKarmaPrototype();
 
         }
 
@@ -1867,6 +1921,58 @@ export class Game {
         break;
       }
     }
+  }
+
+  private prepareKarmaPrototype(): void {
+    const level = this.levelManager.getLevel<Level4>(KARMA_LEVEL_ID);
+    if (!level) return;
+    this.grantKarmaPrototypeGrappler();
+    this.karmaTrack.stop();
+    level.prepareRun();
+    this.player.setVelocity(new THREE.Vector3());
+  }
+
+  private grantKarmaPrototypeGrappler(): void {
+    if (this.isGrappleUnlocked) return;
+    this.isGrappleUnlocked = true;
+    this.levelManager.getLevel<Level2>(2)?.setGrappleGunCollected(true);
+  }
+
+  private checkKarmaStartLine(): void {
+    const level = this.levelManager.getLevel<Level4>(KARMA_LEVEL_ID);
+    if (!level?.consumeStartLineCrossing(this.player.previousPosition, this.player.position)) return;
+    void this.karmaTrack.start().catch((error) => {
+      console.error('Unable to start the local Karma prototype track', error);
+    });
+  }
+
+  private updateKarmaPrototype(): void {
+    const songTime = this.karmaTrack.getPresentationTime(performance.now());
+    if (songTime === null) return;
+    const level = this.levelManager.getLevel<Level4>(KARMA_LEVEL_ID);
+    level?.updateRhythmCourse(
+      songTime,
+      this.player.position,
+      this.player.getVelocity(),
+      this.camera.getWorldDirection(this.karmaViewDirection),
+    );
+  }
+
+  private updateRhythmLatencyLab(performanceTimeMs: number): void {
+    if (this.player.currentLevelId !== KARMA_LEVEL_ID) {
+      this.rhythmLatencyLab.update(performanceTimeMs);
+      return;
+    }
+
+    const latency = this.karmaTrack.getLatencyInfo();
+    this.rhythmLatencyLab.update(performanceTimeMs, {
+      songTimeSeconds: this.karmaTrack.getPresentationTime(performanceTimeMs),
+      bpm: KARMA_BPM,
+      beatOffsetSeconds: KARMA_BEAT_OFFSET_SECONDS,
+      baseLatencySeconds: latency?.baseLatencySeconds ?? 0,
+      outputLatencySeconds: latency?.outputLatencySeconds ?? null,
+      pipelineLatencySeconds: latency?.pipelineLatencySeconds ?? 0,
+    });
   }
 
   /**
@@ -2247,7 +2353,7 @@ export class Game {
             const pairCount = level0.getPortalPairCount();
             const gridSize = level0.getGridSize();
             const shrinkStatus = level0.isProximityShrinkingEnabled() ? 'ON' : 'OFF';
-            level0Line = `Portal Stress Test: ${pairCount} pairs (${gridSize}x${gridSize}) | - to remove | = to add | K: Shrink (${shrinkStatus})`;
+            level0Line = `Portal Stress Test: ${pairCount} pairs (${gridSize}x${gridSize}) | - to remove | = to add | M: Shrink (${shrinkStatus})`;
           }
         }
 
@@ -2302,6 +2408,7 @@ export class Game {
         lines.push(`CPU  Sim ${fmtMs(simTotalMs)}  Render ${fmtMs(perf.mainRender + perf.postProcess)}  HUD ${fmtMs(audit.phases.perfHud + audit.phases.gameHud)}`);
         lines.push(`GPU  Main ${gpuMainStr}  Post ${gpuPostStr}`);
         lines.push(`Pos ${fmt(pos.x, 1)},${fmt(pos.y, 1)},${fmt(pos.z, 1)}  Speed ${speed}  Grapple ${grappleStatus}  Fly ${toggleStatus(this.freeFlyEnabled)}`);
+        lines.push(`Latency compensation: ${toggleStatus(this.latencyCompensation.isEnabled())}`);
         lines.push(`Overrides: ${overrideText}`);
         if (level0Line) lines.push(level0Line);
 
@@ -2338,7 +2445,7 @@ export class Game {
           lines.push(`Textures ${perf.textures}  Portal particles ${portalParticleLoad}  Through-portal sim ${throughPortalParticleStatus}`);
           lines.push('');
           lines.push('HOTKEYS  1 Post  2 Particles  4 Portals  6 MainRT  7 AA  8 Dither  9 Debris');
-          lines.push('         T L3 portal  Y L2 portal  U Dither pass  I Raw pass  O Filtering');
+          lines.push('         T L3 portal  Y L2 portal  U Dither pass  I Raw pass  O Filtering  K Latency comp');
         }
 
         this.updatePerfHUDLines(lines);

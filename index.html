@@ -29,6 +29,99 @@
         background: rgba(0, 0, 0, 0.5);
         padding: 10px;
       }
+      #rhythm-latency-lab {
+        position: absolute;
+        top: 18px;
+        right: 18px;
+        z-index: 20;
+        width: min(390px, calc(100vw - 36px));
+        box-sizing: border-box;
+        padding: 14px;
+        border: 1px solid rgba(60, 255, 224, 0.55);
+        border-radius: 9px;
+        color: #d8fff8;
+        background: linear-gradient(145deg, rgba(3, 18, 22, 0.94), rgba(2, 8, 16, 0.9));
+        box-shadow: 0 0 30px rgba(0, 255, 208, 0.13), inset 0 0 24px rgba(0, 255, 208, 0.04);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        pointer-events: none;
+        contain: layout style paint;
+      }
+      #rhythm-latency-lab[hidden] {
+        display: none;
+      }
+      .rhythm-lab-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
+      }
+      .rhythm-lab-header {
+        color: #54ffe0;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+      }
+      .rhythm-lab-hotkeys {
+        color: #7fa9a4;
+        font-weight: 400;
+        letter-spacing: 0;
+      }
+      .rhythm-lab-stage {
+        position: relative;
+        height: 76px;
+        margin: 12px 0;
+        overflow: hidden;
+        border: 1px solid rgba(84, 255, 224, 0.16);
+        border-radius: 6px;
+        background:
+          linear-gradient(90deg, transparent 49.7%, rgba(255,255,255,0.13) 50%, transparent 50.3%),
+          radial-gradient(circle at center, rgba(36, 255, 214, 0.08), transparent 55%);
+      }
+      .rhythm-lab-track {
+        position: absolute;
+        top: 9px;
+        left: 5%;
+        width: 90%;
+        height: 34px;
+        border-bottom: 1px solid rgba(84, 255, 224, 0.25);
+      }
+      .rhythm-lab-beat-line {
+        position: absolute;
+        top: 0;
+        bottom: -1px;
+        left: 50%;
+        width: 1px;
+        background: #d8fff8;
+        box-shadow: 0 0 6px rgba(84, 255, 224, 0.8);
+      }
+      .rhythm-lab-ball {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: #54ffe0;
+        box-shadow: 0 0 8px rgba(84, 255, 224, 0.9);
+        transform: translate(-50%, -50%);
+      }
+      .rhythm-lab-stage-label {
+        position: absolute;
+        bottom: 7px;
+        width: 100%;
+        color: #7fa9a4;
+        text-align: center;
+      }
+      .rhythm-lab-grid {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 5px 16px;
+        color: #87aaa5;
+      }
+      .rhythm-lab-grid strong {
+        color: #e7fffb;
+        text-align: right;
+      }
       .hud-audit-card {
         margin: 6px 0;
         padding: 8px;
