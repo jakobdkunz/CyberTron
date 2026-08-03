@@ -1947,9 +1947,10 @@ export class Game {
   }
 
   private updateKarmaPrototype(): void {
+    const level = this.levelManager.getLevel<Level4>(KARMA_LEVEL_ID);
+    level?.updateSpaceBackdropForPlayer(this.player.position);
     const songTime = this.karmaTrack.getPresentationTime(performance.now());
     if (songTime === null) return;
-    const level = this.levelManager.getLevel<Level4>(KARMA_LEVEL_ID);
     level?.updateRhythmCourse(
       songTime,
       this.player.position,

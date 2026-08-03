@@ -46,6 +46,12 @@ interface SongTwinkleStar {
   hasTriggered: boolean;
 }
 
+interface SpaceParallaxLayer {
+  object: THREE.Object3D;
+  homePosition: THREE.Vector3;
+  followFactor: number;
+}
+
 export const KARMA_BPM = 90;
 export const KARMA_SECONDS_PER_BEAT = 60 / KARMA_BPM;
 // Fitted from the first sustained low-frequency onset sequence in the local
@@ -118,6 +124,13 @@ const STAR_TWINKLE_BEATS = [18, 19, 20] as const;
 const STAR_TWINKLE_DURATION_SECONDS = 0.72;
 const FINISH_LANDING_BEAT = 244;
 const FINISH_ARM_BEAT = FINISH_LANDING_BEAT - 2 - APPEARANCE_DURATION_BEATS;
+// Larger follow factors read as farther away: they retain less relative motion
+// against the player. Layering these values creates depth while keeping the
+// long course inside the finite background geometry.
+const SKY_FOLLOW_FACTOR = 0.88;
+const FAR_STAR_FOLLOW_FACTOR = 0.68;
+const NEAR_STAR_FOLLOW_FACTOR = 0.46;
+const PLANET_FOLLOW_FACTOR = 0.22;
 
 const PHRASE_A = [-1, -1, 0, 1, 1, 0, -1, 0];
 const PHRASE_B = [0, 1, 1, -1, -1, 0, 1, -1];
@@ -163,9 +176,14 @@ export class Level4 extends LevelChunk {
   private readonly regularRhythmTiles: RhythmTile[] = [];
   private readonly burstReserveTiles: RhythmTile[] = [];
   private readonly songTwinkleStars: SongTwinkleStar[] = [];
+  private readonly spaceParallaxLayers: SpaceParallaxLayer[] = [];
   private readonly lineMaterials: LineMaterial[] = [];
   private finishTile: RhythmTile | null = null;
   private spaceBackdrop: THREE.Group | null = null;
+  private readonly spaceBackdropHomePosition = new THREE.Vector3();
+  private readonly spaceBackdropPlayerAnchor = new THREE.Vector3();
+  private readonly spaceBackdropDelta = new THREE.Vector3();
+  private spaceBackdropAnchored = false;
   private startLineCrossed = false;
   private nextTileToSchedule = 0;
   private chartBeatDelay = 0;
@@ -178,14 +196,24 @@ export class Level4 extends LevelChunk {
     super(KARMA_LEVEL_ID);
   }
 
+  applyWorldOffset(offset: THREE.Vector3): void {
+    super.applyWorldOffset(offset);
+    // LevelChunk shifts the rendered backdrop, but these cached world-space
+    // anchors also need the same rebase or prepareRun restores a stale point.
+    this.spaceBackdropHomePosition.add(offset);
+    if (this.spaceBackdropAnchored) this.spaceBackdropPlayerAnchor.add(offset);
+  }
+
   unload(scene: THREE.Scene, world: RAPIER.World): void {
     this.rhythmTiles.length = 0;
     this.regularRhythmTiles.length = 0;
     this.burstReserveTiles.length = 0;
     this.songTwinkleStars.length = 0;
+    this.spaceParallaxLayers.length = 0;
     this.lineMaterials.length = 0;
     this.finishTile = null;
     this.spaceBackdrop = null;
+    this.spaceBackdropAnchored = false;
     this.startLineCrossed = false;
     super.unload(scene, world);
   }
@@ -208,6 +236,11 @@ export class Level4 extends LevelChunk {
 
   resetRhythmCourse(): void {
     this.restoreDefaultCourseOrder();
+    this.spaceBackdropAnchored = false;
+    this.spaceBackdrop?.position.copy(this.spaceBackdropHomePosition);
+    for (const layer of this.spaceParallaxLayers) {
+      layer.object.position.copy(layer.homePosition);
+    }
     this.nextTileToSchedule = 0;
     this.chartBeatDelay = 0;
     this.furthestProgressIndex = -1;
@@ -251,8 +284,7 @@ export class Level4 extends LevelChunk {
     playerVelocity: THREE.Vector3,
     playerViewDirection: THREE.Vector3,
   ): void {
-    this.spaceBackdrop?.position.copy(playerPosition);
-    this.updateSongTwinkleStars(songTimeSeconds, playerViewDirection);
+    this.updateSongTwinkleStars(songTimeSeconds, playerPosition, playerViewDirection);
     const beatPosition = (songTimeSeconds - KARMA_BEAT_OFFSET_SECONDS) / KARMA_SECONDS_PER_BEAT;
     this.updateSpatialProgress(playerPosition);
     this.armSongPlatformBurstIfNeeded(beatPosition);
@@ -332,6 +364,31 @@ export class Level4 extends LevelChunk {
     }
   }
 
+  updateSpaceBackdropForPlayer(playerPosition: THREE.Vector3): void {
+    const backdrop = this.spaceBackdrop;
+    if (!backdrop) return;
+    if (!this.spaceBackdropAnchored) {
+      this.spaceBackdropPlayerAnchor.copy(playerPosition);
+      this.spaceBackdropAnchored = true;
+    }
+    this.spaceBackdropDelta.subVectors(playerPosition, this.spaceBackdropPlayerAnchor);
+    backdrop.position.copy(this.spaceBackdropHomePosition);
+    for (const layer of this.spaceParallaxLayers) {
+      layer.object.position.copy(layer.homePosition).addScaledVector(
+        this.spaceBackdropDelta,
+        layer.followFactor,
+      );
+    }
+  }
+
+  private registerSpaceParallaxLayer(object: THREE.Object3D, followFactor: number): void {
+    this.spaceParallaxLayers.push({
+      object,
+      homePosition: object.position.clone(),
+      followFactor,
+    });
+  }
+
   canUseBurstAirStep(songTimeSeconds: number, playerPosition: THREE.Vector3): boolean {
     for (const tile of this.rhythmTiles) {
       if (!tile.burstAirStep || tile.scheduledAppearanceBeat === null) continue;
@@ -355,12 +412,13 @@ export class Level4 extends LevelChunk {
 
   private updateSongTwinkleStars(
     songTimeSeconds: number,
+    playerPosition: THREE.Vector3,
     playerViewDirection: THREE.Vector3,
   ): void {
     for (const star of this.songTwinkleStars) {
       const elapsed = songTimeSeconds - star.eventTimeSeconds;
       if (!star.hasTriggered && elapsed >= 0) {
-        this.placeTwinkleStarInView(star, playerViewDirection);
+        this.placeTwinkleStarInView(star, playerPosition, playerViewDirection);
         star.hasTriggered = true;
         star.sprite.visible = true;
       }
@@ -384,6 +442,7 @@ export class Level4 extends LevelChunk {
 
   private placeTwinkleStarInView(
     star: SongTwinkleStar,
+    playerPosition: THREE.Vector3,
     playerViewDirection: THREE.Vector3,
   ): void {
     const forward = playerViewDirection.clone().normalize();
@@ -395,7 +454,11 @@ export class Level4 extends LevelChunk {
       .addScaledVector(right, star.viewOffsetX)
       .addScaledVector(up, star.viewOffsetY)
       .normalize();
-    star.sprite.position.copy(direction.multiplyScalar(460));
+    // Sprites are children of the partially-following backdrop, so convert
+    // the player's world-space view ray into that local coordinate system.
+    star.sprite.position.copy(playerPosition)
+      .sub(this.spaceBackdrop?.position ?? this.spaceBackdropHomePosition)
+      .add(direction.multiplyScalar(460));
   }
 
   private restoreDefaultCourseOrder(): void {
@@ -820,7 +883,9 @@ export class Level4 extends LevelChunk {
     const backdrop = new THREE.Group();
     backdrop.name = 'KarmaSpaceBackdrop';
     backdrop.userData.noGrapple = true;
-    backdrop.position.set(this.origin.x, PLAYER_HEIGHT, 0);
+    backdrop.position.copy(this.origin);
+    backdrop.position.y += PLAYER_HEIGHT;
+    this.spaceBackdropHomePosition.copy(backdrop.position);
 
     const sky = new THREE.Mesh(
       new THREE.SphereGeometry(900, 36, 24),
@@ -876,6 +941,7 @@ export class Level4 extends LevelChunk {
     sky.renderOrder = -1000;
     sky.frustumCulled = false;
     backdrop.add(sky);
+    this.registerSpaceParallaxLayer(sky, SKY_FOLLOW_FACTOR);
 
     let randomState = 0x4b41524d;
     const random = (): number => {
@@ -896,6 +962,7 @@ export class Level4 extends LevelChunk {
       minRadius: number,
       maxRadius: number,
       opacity: number,
+      followFactor: number,
     ): void => {
       const positions = new Float32Array(count * 3);
       const colors = new Float32Array(count * 3);
@@ -933,10 +1000,11 @@ export class Level4 extends LevelChunk {
       stars.renderOrder = -999;
       stars.frustumCulled = false;
       backdrop.add(stars);
+      this.registerSpaceParallaxLayer(stars, followFactor);
     };
 
-    addStarLayer(1800, 1.25, 570, 850, 0.82);
-    addStarLayer(420, 2.6, 500, 820, 0.95);
+    addStarLayer(1800, 1.25, 570, 850, 0.82, FAR_STAR_FOLLOW_FACTOR);
+    addStarLayer(420, 2.6, 500, 820, 0.95, NEAR_STAR_FOLLOW_FACTOR);
     this.createSongTwinkleStars(backdrop);
 
     const planet = new THREE.Group();
@@ -946,6 +1014,12 @@ export class Level4 extends LevelChunk {
     const planetMesh = new THREE.Mesh(
       new THREE.SphereGeometry(68, 48, 30),
       new THREE.ShaderMaterial({
+        // Keep the sphere in the transparent render queue after every star
+        // layer, while retaining an opaque silhouette and real depth for
+        // foreground gameplay geometry.
+        transparent: true,
+        depthTest: true,
+        depthWrite: true,
         vertexShader: `
           varying vec3 vNormal;
           varying vec3 vViewPosition;
@@ -1030,6 +1104,7 @@ export class Level4 extends LevelChunk {
       }),
     );
     planetMesh.rotation.y = 0.38;
+    planetMesh.renderOrder = -998;
     planet.add(planetMesh);
     const atmosphere = new THREE.Mesh(
       new THREE.SphereGeometry(75, 28, 18),
@@ -1094,6 +1169,7 @@ export class Level4 extends LevelChunk {
     ring.renderOrder = -997;
     planet.add(ring);
     backdrop.add(planet);
+    this.registerSpaceParallaxLayer(planet, PLANET_FOLLOW_FACTOR);
 
     this.spaceBackdrop = backdrop;
     this.addObject(scene, backdrop);
@@ -1149,7 +1225,7 @@ export class Level4 extends LevelChunk {
       const sprite = new THREE.Sprite(material);
       sprite.name = `KarmaSongTwinkleStar${i + 1}`;
       sprite.scale.set(baseScales[i], baseScales[i], 1);
-      sprite.renderOrder = -998;
+      sprite.renderOrder = -999;
       sprite.frustumCulled = false;
       sprite.visible = false;
       backdrop.add(sprite);
