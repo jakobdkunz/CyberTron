@@ -9,6 +9,7 @@ import { Level0 } from '../levels/Level0';
 import { Level1 } from '../levels/Level1';
 import { Level2 } from '../levels/Level2';
 import { Level3 } from '../levels/Level3';
+import { Level4 } from '../levels/Level4';
 import { Level99 } from '../levels/Level99';
 import { Portal } from '../entities/Portal';
 import { Signpost } from '../entities/Signpost';
@@ -50,6 +51,8 @@ export class LevelManager {
     this.registerLevel(new Level2());
     // Level 3 - Grapple Tutorial
     this.registerLevel(new Level3());
+    // Level 4 - local Karma rhythm prototype
+    this.registerLevel(new Level4());
     // Level 99 - Campaign
     this.registerLevel(new Level99());
   }

@@ -27,6 +27,7 @@ const AIR_FRICTION = 0.5;           // Air friction (units/sec² equivalent)
 // Minimum speed threshold
 const SPEED_MIN = 0.1;              // Below this, velocity is zeroed (units/sec)
 const FREE_FLY_SPEED = 24.0;        // No-clip movement speed (units/sec)
+const LANDING_JUMP_GRACE_SECONDS = 0.14;
 
 /**
  * Player - First-person character with physics and portal-compatible momentum
@@ -46,6 +47,9 @@ export class Player {
   // Core velocity (units/sec) - this is the source of truth for movement
   private horizontalVelocity = new THREE.Vector3(); // X/Z velocity
   private verticalVelocity = 0;                     // Y velocity (gravity, jumps)
+  private movementSpeedCap: number | null = null;
+  private jumpLaunchAssistSpeed: number | null = null;
+  private rhythmAirStepAvailable = false;
   
   // Frame movement (computed each frame for collision detection)
   private frameMovement = new THREE.Vector3();
@@ -67,6 +71,7 @@ export class Player {
   // Double jump
   private hasDoubleJump = true;
   private wasSpaceDown = false;
+  private bufferedLandingJumpSeconds = 0;
 
   // Portal centering mode - when true, rope constraint uses direct positioning
   private isPortalCentering = false;
@@ -170,6 +175,99 @@ export class Player {
     this.verticalVelocity = velocity.y;
   }
 
+  setMovementSpeedCap(maxSpeed: number | null): void {
+    this.movementSpeedCap = maxSpeed === null ? null : Math.max(GROUND_BASE_SPEED, maxSpeed);
+  }
+
+  setJumpLaunchAssistSpeed(minSpeed: number | null): void {
+    this.jumpLaunchAssistSpeed = minSpeed === null ? null : Math.max(0, minSpeed);
+  }
+
+  setRhythmAirStepAvailable(available: boolean): void {
+    this.rhythmAirStepAvailable = available;
+  }
+
+  private applyJumpLaunchAssist(inputDirection: THREE.Vector3, hasInput: boolean): void {
+    const minimumSpeed = this.jumpLaunchAssistSpeed;
+    if (minimumSpeed === null || !hasInput) return;
+
+    const currentSpeed = this.horizontalVelocity.length();
+    if (currentSpeed >= minimumSpeed) return;
+
+    // Restore the total launch speed assumed by the rhythm course. Preserve
+    // the heading of near-full-speed movement so legitimate turns do not snap;
+    // blend increasingly toward held input as momentum is lost, reaching the
+    // input direction exactly from a complete stop.
+    const assistedSpeed = this.movementSpeedCap === null
+      ? minimumSpeed
+      : Math.min(minimumSpeed, this.movementSpeedCap);
+    if (currentSpeed <= 0.001) {
+      this.horizontalVelocity.copy(inputDirection).multiplyScalar(assistedSpeed);
+      return;
+    }
+
+    const recoveryWeight = THREE.MathUtils.clamp(
+      1 - currentSpeed / minimumSpeed,
+      0,
+      1,
+    );
+    const assistedDirection = this.horizontalVelocity.clone()
+      .multiplyScalar(1 / currentSpeed)
+      .lerp(inputDirection, recoveryWeight)
+      .normalize();
+    this.horizontalVelocity.copy(assistedDirection).multiplyScalar(assistedSpeed);
+  }
+
+  /**
+   * Rhythm platforms are one-way: ignore them while rising or while the
+   * player's feet are still below their top face, then land normally.
+   */
+  private readonly shouldCollideWith = (collider: RAPIER.Collider): boolean => {
+    const userData = collider.parent()?.userData as { oneWayPlatformTopY?: unknown } | undefined;
+    const topY = userData?.oneWayPlatformTopY;
+    if (typeof topY !== 'number') return true;
+    if (this.verticalVelocity > 0) return false;
+
+    const playerFeetY = this.body.translation().y - PLAYER_HEIGHT / 2;
+    return playerFeetY >= topY - 0.2;
+  };
+
+  private willLandWithinJumpGrace(): boolean {
+    if (this.verticalVelocity >= 0) return false;
+    const collider = this.body.collider(0);
+    const fallDistance = Math.max(
+      0.12,
+      -this.verticalVelocity * LANDING_JUMP_GRACE_SECONDS
+        + 0.5 * GRAVITY * LANDING_JUMP_GRACE_SECONDS ** 2,
+    );
+    const hit = this.world.castShape(
+      this.body.translation(),
+      collider.rotation(),
+      {
+        x: this.horizontalVelocity.x * LANDING_JUMP_GRACE_SECONDS,
+        y: -fallDistance,
+        z: this.horizontalVelocity.z * LANDING_JUMP_GRACE_SECONDS,
+      },
+      collider.shape,
+      0,
+      1,
+      false,
+      undefined,
+      undefined,
+      collider,
+      undefined,
+      this.shouldCollideWith,
+    );
+    return hit !== null && hit.time_of_impact <= 1;
+  }
+
+  private performDoubleJump(): void {
+    this.verticalVelocity = this.verticalVelocity > 0
+      ? this.verticalVelocity + JUMP_FORCE
+      : JUMP_FORCE;
+    this.hasDoubleJump = false;
+  }
+
   /**
    * Apply rope constraint - proper pendulum physics
    * Constrains position to rope length, converts velocity to tangential
@@ -207,7 +305,7 @@ export class Player {
           x: correction.x,
           y: correction.y,
           z: correction.z,
-        });
+        }, undefined, undefined, this.shouldCollideWith);
         const corrected = this.controller.computedMovement();
         
         // Apply the collision-corrected movement
@@ -303,16 +401,31 @@ export class Player {
     // =========================================================================
     const isSpaceDown = this.input.isKeyDown('Space');
     const spaceJustPressed = isSpaceDown && !this.wasSpaceDown;
+    let landingJumpBufferExpired = false;
+
+    if (this.bufferedLandingJumpSeconds > 0) {
+      this.bufferedLandingJumpSeconds = Math.max(0, this.bufferedLandingJumpSeconds - dt);
+      landingJumpBufferExpired = this.bufferedLandingJumpSeconds === 0;
+    }
     
     if (spaceJustPressed) {
       if (this.isGrounded) {
+        this.applyJumpLaunchAssist(inputDir, hasInput);
         this.verticalVelocity = JUMP_FORCE;
         this.isGrounded = false;
+        this.bufferedLandingJumpSeconds = 0;
+      } else if (this.rhythmAirStepAvailable) {
+        // Dense vocal-chart semisolids are timing targets while the player is
+        // still rising. An on-time press near one starts a fresh regular jump
+        // and preserves the ordinary mid-air jump for recovery.
+        this.applyJumpLaunchAssist(inputDir, hasInput);
+        this.verticalVelocity = JUMP_FORCE;
+        this.hasDoubleJump = true;
+        this.bufferedLandingJumpSeconds = 0;
+      } else if (this.willLandWithinJumpGrace()) {
+        this.bufferedLandingJumpSeconds = LANDING_JUMP_GRACE_SECONDS;
       } else if (this.hasDoubleJump) {
-        this.verticalVelocity = this.verticalVelocity > 0 
-          ? this.verticalVelocity + JUMP_FORCE 
-          : JUMP_FORCE;
-        this.hasDoubleJump = false;
+        this.performDoubleJump();
       }
     }
     this.wasSpaceDown = isSpaceDown;
@@ -497,6 +610,13 @@ export class Player {
       }
     }
     
+    if (this.movementSpeedCap !== null) {
+      const speed = this.horizontalVelocity.length();
+      if (speed > this.movementSpeedCap) {
+        this.horizontalVelocity.multiplyScalar(this.movementSpeedCap / speed);
+      }
+    }
+
     // Clean up tiny velocities
     if (this.horizontalVelocity.length() < SPEED_MIN) {
       this.horizontalVelocity.set(0, 0, 0);
@@ -518,7 +638,7 @@ export class Player {
       x: this.frameMovement.x,
       y: this.frameMovement.y,
       z: this.frameMovement.z,
-    });
+    }, undefined, undefined, this.shouldCollideWith);
     const corrected = this.controller.computedMovement();
 
     // CRITICAL: Sync velocity to actual movement achieved
@@ -547,10 +667,24 @@ export class Player {
     }
 
     // Check if grounded
-    if (this.controller.computedGrounded()) {
+    const landedThisFrame = this.controller.computedGrounded();
+    if (landedThisFrame) {
       this.isGrounded = true;
       if (this.verticalVelocity < 0) this.verticalVelocity = 0;
       this.hasDoubleJump = true;
+      if (this.bufferedLandingJumpSeconds > 0 || landingJumpBufferExpired) {
+        // Land and immediately launch on the queued beat input. This is a
+        // regular jump, so the mid-air jump remains available.
+        this.applyJumpLaunchAssist(inputDir, hasInput);
+        this.verticalVelocity = JUMP_FORCE;
+        this.isGrounded = false;
+        this.bufferedLandingJumpSeconds = 0;
+      }
+    }
+    if (landingJumpBufferExpired && !landedThisFrame && this.hasDoubleJump) {
+      // The predicted landing did not happen. Fall back to the double jump
+      // instead of silently dropping the input.
+      this.performDoubleJump();
     }
 
     // Apply movement
@@ -758,7 +892,7 @@ export class Player {
           { x: horizMove.x, y: 0, z: horizMove.z },
           shape,
           0.0, 1.0, false,
-          undefined, undefined, collider, undefined
+          undefined, undefined, collider, undefined, this.shouldCollideWith
         );
         
         if (hit && hit.time_of_impact < 0.95) {
@@ -790,7 +924,7 @@ export class Player {
           shapeVel,
           shape,
           0.0, 1.0, false,
-          undefined, undefined, collider, undefined
+          undefined, undefined, collider, undefined, this.shouldCollideWith
         );
         
         if (hit && hit.time_of_impact < 0.999) {
@@ -898,6 +1032,7 @@ export class Player {
     // Keep swing system in sync so grapple-through-portal preserves momentum correctly.
     this.swingVelocity.copy(newVelocity);
     this.isGrounded = false; // Re-evaluate grounded state after teleport at destination
+    this.bufferedLandingJumpSeconds = 0;
 
     // Update camera immediately
     this.updateCameraFromBody();
@@ -939,6 +1074,7 @@ export class Player {
 
     // Reset grounded state
     this.isGrounded = false;
+    this.bufferedLandingJumpSeconds = 0;
 
     // Update camera immediately
     this.updateCameraFromBody();

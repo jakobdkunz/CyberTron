@@ -132,19 +132,29 @@ export class Level1 extends LevelChunk {
       // === DEV PORTALS (behind player, in bright area) ===
       const backZ = hallwayLength / 2 - 5;
 
+      // Spread three prototype/dev portals across the back wall.
       // Level 99 portal (blue - Campaign) - left side
       this.addPortal(
         scene, world,
-        new THREE.Vector3(-2.5, 2, backZ),
+        new THREE.Vector3(-4, 2, backZ),
         new THREE.Euler(0, Math.PI, 0),
         0x4488ff,
         { destinationLevelId: 99 }
       );
 
+      // Level 4 portal (magenta - Karma rhythm prototype) - middle
+      this.addPortal(
+        scene, world,
+        new THREE.Vector3(0, 2, backZ),
+        new THREE.Euler(0, Math.PI, 0),
+        0xff3bd4,
+        { destinationLevelId: 4 }
+      );
+
       // Level 0 portal (orange - Stress Test) - right side
       this.addPortal(
         scene, world,
-        new THREE.Vector3(2.5, 2, backZ),
+        new THREE.Vector3(4, 2, backZ),
         new THREE.Euler(0, Math.PI, 0),
         0xff8800,
         { destinationLevelId: 0 }
